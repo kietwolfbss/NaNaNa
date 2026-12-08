@@ -1,0 +1,4330 @@
+repeat task.wait() until game:IsLoaded()
+
+-- ====================================================
+-- PANDA AUTH PUSL-V4 + 1 KEY = 1 THIẾT BỊ (VICHOPE)
+-- ====================================================
+local PUSL = loadstring(game:HttpGet("https://secure.pandauth.com/pv4/lib"))()
+if not PUSL or type(PUSL.configure) ~= "function" then
+    return warn("[Panda] Không thể tải thư viện xác thực.")
+end
+
+PUSL.configure({
+    serviceId = "vichope",
+})
+
+local ShowKeyUI -- Khai báo trước để gọi lại từ nút Log Out hoặc khi Key hết hạn
+
+local KeyAuth = {
+    DeviceKeyFile = "vichope_device_key.txt",
+    LegacyKeyFile = "vichope_saved_key.txt"
+}
+
+function KeyAuth.saveDeviceKey(cleanKey)
+    if writefile and type(cleanKey) == "string" and cleanKey ~= "" then
+        pcall(writefile, KeyAuth.DeviceKeyFile, cleanKey)
+    end
+end
+
+function KeyAuth.loadSavedDeviceKey()
+    if isfile and readfile then
+        if isfile(KeyAuth.DeviceKeyFile) then
+            local k = readfile(KeyAuth.DeviceKeyFile):gsub("%s+", "")
+            if k ~= "" then return k end
+        end
+        if isfile(KeyAuth.LegacyKeyFile) then
+            local k = readfile(KeyAuth.LegacyKeyFile):gsub("%s+", "")
+            if k ~= "" then return k end
+        end
+    end
+    return ""
+end
+
+function KeyAuth.clearDeviceSavedKey()
+    local filesToClear = { KeyAuth.DeviceKeyFile, KeyAuth.LegacyKeyFile }
+    for _, fileName in ipairs(filesToClear) do
+        if isfile and delfile and isfile(fileName) then
+            pcall(delfile, fileName)
+        elseif writefile then
+            pcall(writefile, fileName, "")
+        end
+    end
+end
+
+function KeyAuth.extractKeyExpiry(result)
+    local info = {
+        expireUnix = nil,
+        isLifetime = false,
+        rawText = nil
+    }
+
+    if type(result) ~= "table" then
+        info.isLifetime = true
+        return info
+    end
+
+    local src = (type(result.data) == "table") and result.data or result
+
+    local remCandidates = {
+        src.remaining, src.timeLeft, src.secondsLeft, src.remainingTime,
+        result.remaining, result.timeLeft, result.secondsLeft
+    }
+    for _, val in ipairs(remCandidates) do
+        local num = tonumber(val)
+        if num and num > 0 then
+            info.expireUnix = os.time() + math.floor(num)
+            return info
+        end
+    end
+
+    local expCandidates = {
+        src.expiresAt, src.expireAt, src.expire, src.expiry, src.expiration, src.validUntil, src.endTime,
+        result.expiresAt, result.expireAt, result.expire, result.expiry, result.expiration, result.validUntil
+    }
+
+    for _, val in ipairs(expCandidates) do
+        if val ~= nil and val ~= "" and val ~= 0 and val ~= false then
+            local num = tonumber(val)
+            if num then
+                if num > 100000000000 then
+                    info.expireUnix = math.floor(num / 1000)
+                    return info
+                elseif num > 1000000000 then
+                    info.expireUnix = math.floor(num)
+                    return info
+                elseif num > 0 then
+                    info.expireUnix = os.time() + math.floor(num)
+                    return info
+                end
+            elseif type(val) == "string" then
+                local y, m, d, hr, mn, sc = val:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)")
+                if y then
+                    local parsedTs = os.time({
+                        year = tonumber(y),
+                        month = tonumber(m),
+                        day = tonumber(d),
+                        hour = tonumber(hr),
+                        min = tonumber(mn),
+                        sec = tonumber(sc)
+                    })
+                    if val:find("Z") or val:find("%+00:?00") then
+                        local now = os.time()
+                        local utcOffset = os.difftime(now, os.time(os.date("!*t", now)))
+                        parsedTs = parsedTs + utcOffset
+                    end
+                    info.expireUnix = parsedTs
+                    return info
+                else
+                    info.rawText = val
+                    return info
+                end
+            end
+        end
+    end
+
+    info.isLifetime = true
+    return info
+end
+
+-- Xác thực 1 Key theo HWID của thiết bị duy nhất (cho phép nhiều tài khoản Roblox trên cùng 1 máy)
+function KeyAuth.validateKeyForDevice(rawKey)
+    if type(rawKey) ~= "string" then
+        return false, false, nil, "Vui lòng nhập Key!"
+    end
+
+    local cleanKey = rawKey:gsub("%s+", "")
+    if cleanKey == "" then
+        return false, false, nil, "Vui lòng nhập Key!"
+    end
+
+    local ok, result = pcall(function()
+        return PUSL.validate(cleanKey)
+    end)
+
+    if ok and type(result) == "table" and result.success then
+        KeyAuth.saveDeviceKey(cleanKey)
+        local keyInfo = KeyAuth.extractKeyExpiry(result)
+        return true, result.isPremium == true, keyInfo, nil
+    end
+
+    local serverMsg = (type(result) == "table" and type(result.message) == "string") and string.lower(result.message) or ""
+    if string.find(serverMsg, "hwid") or string.find(serverMsg, "mismatch") or string.find(serverMsg, "bound") or string.find(serverMsg, "another") or string.find(serverMsg, "used") then
+        return false, false, nil, "Key này đã được kích hoạt trên một thiết bị khác!"
+    end
+
+    return false, false, nil, "Key không hợp lệ hoặc đã hết hạn!"
+end
+
+-- ====================================================
+-- HIỆU ỨNG LIQUID GLASS CLEAR HELPER
+-- ====================================================
+local function applyLiquidGlass(obj, opts)
+    opts = opts or {}
+    local baseColor = opts.color or Color3.fromRGB(20, 30, 44)
+    local baseTrans = opts.transparency ~= nil and opts.transparency or 0.56
+    local strokeColor = opts.strokeColor or Color3.fromRGB(225, 244, 255)
+    local strokeThick = opts.strokeThickness or 1.35
+    local addSheen = (opts.sheen ~= false)
+
+    obj.BackgroundColor3 = baseColor
+    obj.BackgroundTransparency = baseTrans
+
+    local stroke = obj:FindFirstChildOfClass("UIStroke")
+    if not stroke then
+        stroke = Instance.new("UIStroke")
+        stroke.Parent = obj
+    end
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Color = strokeColor
+    stroke.Thickness = strokeThick
+    stroke.Transparency = 0
+
+    local oldStrokeGrad = stroke:FindFirstChild("GlassRimGrad")
+    if oldStrokeGrad then oldStrokeGrad:Destroy() end
+    local strokeGrad = Instance.new("UIGradient")
+    strokeGrad.Name = "GlassRimGrad"
+    strokeGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+        ColorSequenceKeypoint.new(0.5, strokeColor),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(200, 238, 255))
+    })
+    strokeGrad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, opts.strokeTopTrans or 0.08),
+        NumberSequenceKeypoint.new(0.45, opts.strokeMidTrans or 0.52),
+        NumberSequenceKeypoint.new(0.75, opts.strokeMidTrans or 0.48),
+        NumberSequenceKeypoint.new(1, opts.strokeBotTrans or 0.18)
+    })
+    strokeGrad.Rotation = 35
+    strokeGrad.Parent = stroke
+
+    if addSheen then
+        local oldBgGrad = obj:FindFirstChild("GlassSheenGrad")
+        if oldBgGrad then oldBgGrad:Destroy() end
+        local bgGrad = Instance.new("UIGradient")
+        bgGrad.Name = "GlassSheenGrad"
+        bgGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.35, Color3.fromRGB(215, 240, 255)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(175, 210, 240))
+        })
+        bgGrad.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, opts.sheenTopTrans or 0.10),
+            NumberSequenceKeypoint.new(0.45, opts.sheenMidTrans or 0.38),
+            NumberSequenceKeypoint.new(1, opts.sheenBotTrans or 0.22)
+        })
+        bgGrad.Rotation = 128
+        bgGrad.Parent = obj
+    end
+
+    return stroke
+end
+
+local function addGlassTextShadow(label, trans)
+    local s = Instance.new("UIStroke")
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+    s.Color = Color3.fromRGB(8, 14, 24)
+    s.Thickness = 1.25
+    s.Transparency = trans or 0.25
+    s.Parent = label
+    return s
+end
+
+-- ====================================================
+-- SCRIPT CHÍNH: MAXIMUS HUB (LIQUID GLASS CLEAR EDITION)
+-- ====================================================
+local function StartMainScript(isPremium, keyInfo, activeKey)
+    keyInfo = keyInfo or { isLifetime = true }
+
+    local S = {
+        Players = game:GetService("Players"),
+        ReplicatedStorage = game:GetService("ReplicatedStorage"),
+        HttpService = game:GetService("HttpService"),
+        TeleportService = game:GetService("TeleportService"),
+        TweenService = game:GetService("TweenService"),
+        UserInputService = game:GetService("UserInputService"),
+        RunService = game:GetService("RunService")
+    }
+
+    local LocalPlayer = S.Players.LocalPlayer
+    local PlaceId = game.PlaceId
+
+    -- Định danh file riêng biệt tuyệt đối cho từng Username + UserId
+    local safeUsername = tostring(LocalPlayer.Name):gsub("[^%w_]", "_")
+    local userProfileKey = string.format("%s_%d", safeUsername, LocalPlayer.UserId)
+
+    local Const = {
+        CONFIG_FILE = "vicious_hop_config_" .. userProfileKey .. ".json",
+        VISITED_FILE = "vicious_visited_servers_" .. userProfileKey .. ".json",
+        STATS_FILE = "vicious_stats_" .. userProfileKey .. ".json",
+        AVATAR_CACHE_FILE = "kiet_maximus_avatar_embedded.png",
+        MIN_SPEED = 20,
+        MAX_SPEED = 150,
+        MIN_STABLE_DELAY = 1,
+        MAX_STABLE_DELAY = 30,
+        MIN_API_DELAY = 1,
+        MAX_API_DELAY = 30,
+        MIN_SCAN_DELAY = 1,
+        MAX_SCAN_DELAY = 20,
+        MIN_HOP_DELAY = 3,
+        MAX_HOP_DELAY = 30,
+        VICIOUS_SAFE_RADIUS = 13,
+        SPIKE_SAFE_RADIUS = 15,
+        EMBEDDED_AVATAR_B64 = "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"
+    }
+
+    -- Bảng danh sách ID từng vũ khí / dụng cụ thu phấn (Collectors) trong Bee Swarm Simulator
+    local BSS_WEAPONS = {
+        { id = 1,  key = "Scooper",          name = "Scooper" },
+        { id = 2,  key = "Rake",             name = "Rake" },
+        { id = 3,  key = "Clippers",         name = "Clippers" },
+        { id = 4,  key = "Magnet",           name = "Magnet" },
+        { id = 5,  key = "Vacuum",           name = "Vacuum" },
+        { id = 6,  key = "Super-Scooper",    name = "Super-Scooper" },
+        { id = 7,  key = "Pulsar",           name = "Pulsar" },
+        { id = 8,  key = "Electro-Magnet",   name = "Electro-Magnet" },
+        { id = 9,  key = "Scissors",         name = "Scissors" },
+        { id = 10, key = "Honey Dipper",     name = "Honey Dipper" },
+        { id = 11, key = "Bubble Wand",      name = "Bubble Wand" },
+        { id = 12, key = "Scythe",           name = "Scythe" },
+        { id = 13, key = "Golden Rake",      name = "Golden Rake" },
+        { id = 14, key = "Spark Staff",      name = "Spark Staff" },
+        { id = 15, key = "Porcelain Dipper", name = "Porcelain Dipper" },
+        { id = 16, key = "Petal Wand",       name = "Petal Wand" },
+        { id = 17, key = "Tide Popper",      name = "Tide Popper" },
+        { id = 18, key = "Dark Scythe",      name = "Dark Scythe" },
+        { id = 19, key = "Gummyballer",      name = "Gummyballer" }
+    }
+
+    local WEAPON_BY_KEY = {}
+    for _, item in ipairs(BSS_WEAPONS) do
+        WEAPON_BY_KEY[string.lower(item.key)] = item
+    end
+
+    local function syncGameCollectorIDs()
+        local collectorsFolder = S.ReplicatedStorage:FindFirstChild("Collectors")
+        if not collectorsFolder then return end
+
+        local children = collectorsFolder:GetChildren()
+        for idx, obj in ipairs(children) do
+            local lowerName = string.lower(obj.Name)
+            local gameId = obj:GetAttribute("ID") or obj:GetAttribute("Id") or (obj:FindFirstChild("ID") and obj.ID.Value) or idx
+            if not WEAPON_BY_KEY[lowerName] then
+                local entry = { id = tonumber(gameId) or idx, key = obj.Name, name = obj.Name }
+                table.insert(BSS_WEAPONS, entry)
+                WEAPON_BY_KEY[lowerName] = entry
+            elseif tonumber(obj:GetAttribute("ID") or obj:GetAttribute("Id")) then
+                WEAPON_BY_KEY[lowerName].id = tonumber(obj:GetAttribute("ID") or obj:GetAttribute("Id"))
+            end
+        end
+    end
+    syncGameCollectorIDs()
+
+    local function resolveWeaponDisplay(rawInput)
+        if not rawInput or rawInput == "" then return nil end
+        local rawStr = tostring(rawInput)
+        local numericId = tonumber(rawStr)
+        if numericId then
+            for _, item in ipairs(BSS_WEAPONS) do
+                if item.id == numericId then
+                    return string.format("%s [ID: %d]", item.name, item.id)
+                end
+            end
+            return string.format("Vũ khí lạ [ID: %d]", numericId)
+        end
+
+        local lower = string.lower(rawStr)
+        local exact = WEAPON_BY_KEY[lower]
+        if exact then
+            return string.format("%s [ID: %d]", exact.name, exact.id)
+        end
+
+        for _, item in ipairs(BSS_WEAPONS) do
+            if string.find(lower, string.lower(item.key), 1, true) then
+                return string.format("%s [ID: %d]", item.name, item.id)
+            end
+        end
+
+        return rawStr .. " [ID: N/A]"
+    end
+
+    local B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local B64_LOOKUP = {}
+    for i = 1, #B64_CHARS do
+        B64_LOOKUP[string.byte(B64_CHARS, i)] = i - 1
+    end
+
+    local function decodeBase64(str)
+        if crypt and crypt.base64decode then
+            local ok, res = pcall(crypt.base64decode, str)
+            if ok and res and #res > 0 then return res end
+        end
+        if syn and syn.crypt and syn.crypt.base64 and syn.crypt.base64.decode then
+            local ok, res = pcall(syn.crypt.base64.decode, str)
+            if ok and res and #res > 0 then return res end
+        end
+
+        local out = {}
+        local idx = 1
+        local len = #str
+        for i = 1, len, 4 do
+            local b1 = B64_LOOKUP[string.byte(str, i)] or 0
+            local b2 = B64_LOOKUP[string.byte(str, i + 1)] or 0
+            local c3 = string.byte(str, i + 2)
+            local c4 = string.byte(str, i + 3)
+            local b3 = (c3 and c3 ~= 61) and (B64_LOOKUP[c3] or 0) or 0
+            local b4 = (c4 and c4 ~= 61) and (B64_LOOKUP[c4] or 0) or 0
+
+            local n = b1 * 262144 + b2 * 4096 + b3 * 64 + b4
+            local byte1 = math.floor(n / 65536) % 256
+            local byte2 = math.floor(n / 256) % 256
+            local byte3 = n % 256
+
+            if c3 == 61 then
+                out[idx] = string.char(byte1)
+            elseif c4 == 61 then
+                out[idx] = string.char(byte1, byte2)
+            else
+                out[idx] = string.char(byte1, byte2, byte3)
+            end
+            idx = idx + 1
+        end
+        return table.concat(out)
+    end
+
+    -- Cấu hình độc lập cho riêng Username hiện tại
+    local Config = {
+        AutoHop = false,
+        AutoClaimHive = true,
+        AutoTween = true,
+        AutoKill = true,
+        SessionPaused = false,
+        WebhookEnabled = false,
+        WebhookUrl = "",
+        TweenSpeed = 75,
+        ServerStableDelay = 5,
+        ApiDelay = 6,
+        ScanDelay = 2,
+        HopDelay = 6,
+        ToggleKey = "RightControl",
+        ToggleImageId = ""
+    }
+
+    -- Dữ liệu thống kê độc lập cho riêng Username hiện tại
+    local Stats = {
+        SessionStingers = 0,
+        TotalStingers = 0,
+        SessionKills = 0,
+        AllTimeKills = 0,
+        SessionTime = 0,
+        TotalTime = 0
+    }
+
+    -- Trạng thái cục bộ của phiên làm việc hiện tại
+    local State = {
+        cachedPlayerStats = nil,
+        lastKnownStingers = nil,
+        cachedCharParts = {},
+        activeTween = nil,
+        noclipConn = nil,
+        isTweening = false,
+        autoTweenedPos = nil,
+        isClaimingHive = false,
+        isReadyToAttack = false,
+        lastFightPos = nil,
+        lastFightTime = 0,
+        wasCombatActive = false,
+        wasFightingMonster = false,
+        reportedCurrentVicious = false,
+        reportedGiftedVicious = false,
+        isCurrentViciousGifted = false,
+        heartbeatConn = nil,
+        isHopping = false,
+        hopLastActivity = 0,
+        cancelHop = false,
+        teleportFailed = false,
+        teleportFailResult = nil,
+        teleportFailReason = "",
+        hopSortAsc = true
+    }
+
+    local UI = {}
+
+    local function loadConfig()
+        if isfile and readfile and isfile(Const.CONFIG_FILE) then
+            local ok, data = pcall(function()
+                return S.HttpService:JSONDecode(readfile(Const.CONFIG_FILE))
+            end)
+            if ok and type(data) == "table" then
+                if type(data.AutoHop) == "boolean" then Config.AutoHop = data.AutoHop end
+                if type(data.AutoClaimHive) == "boolean" then Config.AutoClaimHive = data.AutoClaimHive end
+                if type(data.AutoTween) == "boolean" then Config.AutoTween = data.AutoTween end
+                if type(data.AutoKill) == "boolean" then Config.AutoKill = data.AutoKill end
+                if type(data.SessionPaused) == "boolean" then Config.SessionPaused = data.SessionPaused end
+                if type(data.WebhookEnabled) == "boolean" then Config.WebhookEnabled = data.WebhookEnabled end
+                if type(data.WebhookUrl) == "string" then Config.WebhookUrl = data.WebhookUrl end
+                if type(data.ToggleKey) == "string" and Enum.KeyCode[data.ToggleKey] then
+                    Config.ToggleKey = data.ToggleKey
+                end
+                if type(data.ToggleImageId) == "string" then
+                    Config.ToggleImageId = data.ToggleImageId
+                end
+                if type(data.TweenSpeed) == "number" then
+                    Config.TweenSpeed = math.clamp(data.TweenSpeed, Const.MIN_SPEED, Const.MAX_SPEED)
+                end
+                if type(data.ServerStableDelay) == "number" then
+                    Config.ServerStableDelay = math.clamp(data.ServerStableDelay, Const.MIN_STABLE_DELAY, Const.MAX_STABLE_DELAY)
+                end
+                if type(data.ApiDelay) == "number" then
+                    Config.ApiDelay = math.clamp(data.ApiDelay, Const.MIN_API_DELAY, Const.MAX_API_DELAY)
+                end
+                if type(data.ScanDelay) == "number" then
+                    Config.ScanDelay = math.clamp(data.ScanDelay, Const.MIN_SCAN_DELAY, Const.MAX_SCAN_DELAY)
+                end
+                if type(data.HopDelay) == "number" then
+                    Config.HopDelay = math.clamp(data.HopDelay, Const.MIN_HOP_DELAY, Const.MAX_HOP_DELAY)
+                end
+            end
+        end
+    end
+
+    local function saveConfig()
+        if writefile then
+            pcall(function()
+                writefile(Const.CONFIG_FILE, S.HttpService:JSONEncode(Config))
+            end)
+        end
+    end
+
+    local function loadStats()
+        if isfile and readfile and isfile(Const.STATS_FILE) then
+            local ok, data = pcall(function()
+                return S.HttpService:JSONDecode(readfile(Const.STATS_FILE))
+            end)
+            if ok and type(data) == "table" then
+                if type(data.SessionStingers) == "number" then Stats.SessionStingers = data.SessionStingers end
+                if type(data.TotalStingers) == "number" then Stats.TotalStingers = data.TotalStingers end
+                if type(data.SessionKills) == "number" then Stats.SessionKills = data.SessionKills end
+                if type(data.AllTimeKills) == "number" then Stats.AllTimeKills = data.AllTimeKills end
+                if type(data.SessionTime) == "number" then Stats.SessionTime = data.SessionTime end
+                if type(data.TotalTime) == "number" then Stats.TotalTime = data.TotalTime end
+            end
+        end
+    end
+
+    local function saveStats()
+        if writefile then
+            pcall(function()
+                writefile(Const.STATS_FILE, S.HttpService:JSONEncode(Stats))
+            end)
+        end
+    end
+
+    loadConfig()
+    loadStats()
+
+    local function formatTime(seconds)
+        local totalSec = math.max(0, math.floor(seconds))
+        local hrs = math.floor(totalSec / 3600)
+        local mins = math.floor((totalSec % 3600) / 60)
+        local secs = totalSec % 60
+        return string.format("%02d:%02d:%02d", hrs, mins, secs)
+    end
+
+    local function formatKeyRemaining(seconds)
+        local totalSec = math.max(0, math.floor(seconds))
+        local days = math.floor(totalSec / 86400)
+        local hrs = math.floor((totalSec % 86400) / 3600)
+        local mins = math.floor((totalSec % 3600) / 60)
+        local secs = totalSec % 60
+        if days > 0 then
+            return string.format("%dd %02d:%02d:%02d", days, hrs, mins, secs)
+        end
+        return string.format("%02d:%02d:%02d", hrs, mins, secs)
+    end
+
+    -- ================= HỆ THỐNG GỬI DISCORD WEBHOOK =================
+    local function sendDiscordWebhook(title, description, colorHex, isTest)
+        if not isTest and not Config.WebhookEnabled then return false end
+        local url = string.gsub(Config.WebhookUrl or "", "%s+", "")
+        if url == "" or not string.find(url, "discord") then
+            return false
+        end
+
+        local reqFunc = (syn and syn.request) or (http and http.request) or http_request or request
+        if not reqFunc then
+            return false
+        end
+
+        local hours = Stats.SessionTime / 3600
+        local stingersPerHour = hours > 0 and (Stats.SessionStingers / hours) or 0
+        local sessionStateTag = Config.SessionPaused and " (Tạm dừng)" or ""
+        local currentBagStr = State.lastKnownStingers ~= nil and tostring(State.lastKnownStingers) or "N/A"
+
+        local payload = {
+            username = "Vicious Bee Tracker",
+            embeds = {
+                {
+                    title = title,
+                    description = description,
+                    color = colorHex or 3447003,
+                    fields = {
+                        {
+                            name = "🗡️ Stingers",
+                            value = string.format("Session: **%d**\nTotal Farm: **%d**\nHiện có (Túi): **%s**\nPer Hour: **%.1f/h**", Stats.SessionStingers, Stats.TotalStingers, currentBagStr, stingersPerHour),
+                            inline = true
+                        },
+                        {
+                            name = "🐝 Vicious Kills",
+                            value = string.format("Session: **%d**\nAll Time: **%d**", Stats.SessionKills, Stats.AllTimeKills),
+                            inline = true
+                        },
+                        {
+                            name = "⏱️ Thời Gian Farm",
+                            value = string.format("Session: `%s%s`\nTotal: `%s`", formatTime(Stats.SessionTime), sessionStateTag, formatTime(Stats.TotalTime)),
+                            inline = true
+                        },
+                        {
+                            name = "🌐 Thông Tin Server",
+                            value = string.format("Player: **%s** (`%d`)\nJobId: `%s`", LocalPlayer.Name, LocalPlayer.UserId, tostring(game.JobId)),
+                            inline = false
+                        }
+                    },
+                    footer = {
+                        text = "MAXIMUS HUB TKIET MAXIMUS • " .. os.date("%H:%M:%S")
+                    }
+                }
+            }
+        }
+
+        local ok, res = pcall(function()
+            return reqFunc({
+                Url = url,
+                Method = "POST",
+                Headers = {
+                    ["Content-Type"] = "application/json"
+                },
+                Body = S.HttpService:JSONEncode(payload)
+            })
+        end)
+
+        return ok and res and (res.StatusCode == 200 or res.StatusCode == 204)
+    end
+
+    local function fetchPlayerStatsSafe()
+        local events = S.ReplicatedStorage:FindFirstChild("Events")
+        local retrieveStats = events and events:FindFirstChild("RetrievePlayerStats")
+        if retrieveStats and retrieveStats:IsA("RemoteFunction") then
+            local ok, data = pcall(function()
+                return retrieveStats:InvokeServer()
+            end)
+            if ok and type(data) == "table" then
+                State.cachedPlayerStats = data
+                return data
+            end
+        end
+        return State.cachedPlayerStats
+    end
+
+    local function fetchCurrentStingerCount()
+        local data = fetchPlayerStatsSafe()
+        if type(data) == "table" and type(data.Eggs) == "table" then
+            local count = tonumber(data.Eggs.Stinger)
+            if count then
+                return count
+            end
+        end
+
+        local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+        local sGui = pGui and pGui:FindFirstChild("ScreenGui")
+        local menus = sGui and sGui:FindFirstChild("Menus")
+        local children = menus and menus:FindFirstChild("Children")
+        local eggs = children and children:FindFirstChild("Eggs")
+        local content = eggs and eggs:FindFirstChild("Content")
+        local rows = content and content:FindFirstChild("EggRows")
+        local stingerRow = rows and rows:FindFirstChild("Stinger")
+        if stingerRow then
+            for _, desc in ipairs(stingerRow:GetDescendants()) do
+                if desc:IsA("TextLabel") then
+                    local num = tonumber(string.match(desc.Text, "%d+"))
+                    if num and string.find(desc.Text, "x") then
+                        return num
+                    end
+                end
+            end
+        end
+
+        return nil
+    end
+
+    local function checkStingerGain()
+        local current = fetchCurrentStingerCount()
+        if not current then return end
+
+        if State.lastKnownStingers == nil then
+            State.lastKnownStingers = current
+            if UI.refreshStatsUI then UI.refreshStatsUI() end
+            return
+        end
+
+        if current > State.lastKnownStingers then
+            local gained = current - State.lastKnownStingers
+            if not Config.SessionPaused then
+                Stats.SessionStingers = Stats.SessionStingers + gained
+            end
+            Stats.TotalStingers = Stats.TotalStingers + gained
+            saveStats()
+
+            task.spawn(function()
+                sendDiscordWebhook(
+                    string.format("🗡️ Nhặt được +%d Stinger!", gained),
+                    string.format("Tổng Stinger hiện có trong túi: **%d**", current),
+                    3066993,
+                    false
+                )
+            end)
+        end
+        State.lastKnownStingers = current
+        if UI.refreshStatsUI then UI.refreshStatsUI() end
+    end
+
+    local function cacheCharacterParts(char)
+        State.cachedCharParts = {}
+        if not char then return end
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                table.insert(State.cachedCharParts, part)
+            end
+        end
+    end
+
+    if LocalPlayer.Character then
+        cacheCharacterParts(LocalPlayer.Character)
+    end
+    LocalPlayer.CharacterAdded:Connect(function(char)
+        task.wait(0.5)
+        cacheCharacterParts(char)
+        if UI.refreshInfoUI then
+            UI.refreshInfoUI()
+        end
+    end)
+
+    local function setCharacterNoClip()
+        for _, part in ipairs(State.cachedCharParts) do
+            if part and part.Parent then
+                part.CanCollide = false
+            end
+        end
+    end
+
+    local function getObjectPosition(obj)
+        if not obj then return nil end
+        if obj:IsA("BasePart") then
+            return obj.Position
+        elseif obj:IsA("Model") then
+            local root = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+            if root then
+                return root.Position
+            end
+            return obj:GetPivot().Position
+        end
+        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position or nil
+    end
+
+    local function getFieldName(pos)
+        if not pos then return "Không xác định" end
+        local flowerZones = workspace:FindFirstChild("FlowerZones")
+        if not flowerZones then return "Đang tải Field..." end
+
+        local closestField = "Ngoài Field"
+        local shortestDist = math.huge
+
+        for _, zone in ipairs(flowerZones:GetChildren()) do
+            local zonePos = getObjectPosition(zone)
+            if zonePos then
+                local flatDist = (Vector2.new(pos.X, pos.Z) - Vector2.new(zonePos.X, zonePos.Z)).Magnitude
+                if flatDist < shortestDist then
+                    shortestDist = flatDist
+                    closestField = zone.Name
+                end
+            end
+        end
+
+        return shortestDist <= 120 and closestField or (closestField .. " (Gần)")
+    end
+
+    local function isGiftedViciousObject(obj)
+        if not obj then return false end
+        local lowerName = string.lower(obj.Name)
+        if string.find(lowerName, "gifted", 1, true) then
+            return true
+        end
+        if obj:GetAttribute("Gifted") == true then
+            return true
+        end
+        local giftedVal = obj:FindFirstChild("Gifted")
+        if giftedVal then
+            if giftedVal:IsA("BoolValue") then
+                return giftedVal.Value == true
+            end
+            return true
+        end
+        return false
+    end
+
+    local function findVicious()
+        local monsters = workspace:FindFirstChild("Monsters")
+        if monsters then
+            for _, mob in ipairs(monsters:GetChildren()) do
+                if string.find(mob.Name, "Vicious Bee") then
+                    local pos = getObjectPosition(mob)
+                    if pos then
+                        local isGifted = isGiftedViciousObject(mob)
+                        return true, "Monster", pos, isGifted
+                    end
+                end
+            end
+        end
+
+        local particles = workspace:FindFirstChild("Particles")
+        if particles then
+            for _, obj in ipairs(particles:GetChildren()) do
+                if obj.Name == "Vicious" or obj.Name == "WaitingThorn" or obj.Name == "GiftedVicious" then
+                    local pos = getObjectPosition(obj)
+                    if pos then
+                        local isGifted = isGiftedViciousObject(obj)
+                        return true, "Thorn", pos, isGifted
+                    end
+                end
+            end
+        end
+
+        return false, nil, nil, false
+    end
+
+    -- ================= HỆ THỐNG TWEEN DI CHUYỂN =================
+    local function stopTween()
+        State.isTweening = false
+        if State.activeTween then
+            State.activeTween:Cancel()
+            State.activeTween = nil
+        end
+        if State.noclipConn then
+            State.noclipConn:Disconnect()
+            State.noclipConn = nil
+        end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if hum then
+            hum.PlatformStand = false
+        end
+        if root then
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+    end
+
+    local function tweenToPosition(targetPos, onComplete)
+        stopTween()
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not root or typeof(targetPos) ~= "Vector3" then return end
+
+        if #State.cachedCharParts == 0 then
+            cacheCharacterParts(char)
+        end
+
+        State.isTweening = true
+        local destination = targetPos + Vector3.new(0, 3, 0)
+        local distance = (destination - root.Position).Magnitude
+        local duration = math.max(distance / Config.TweenSpeed, 0.15)
+
+        if hum then
+            hum.PlatformStand = true
+        end
+
+        State.noclipConn = S.RunService.Stepped:Connect(function()
+            if root and root.Parent then
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                setCharacterNoClip()
+            end
+        end)
+
+        local info = TweenInfo.new(duration, Enum.EasingStyle.Linear)
+        State.activeTween = S.TweenService:Create(root, info, { CFrame = CFrame.new(destination) })
+
+        State.activeTween.Completed:Connect(function()
+            stopTween()
+            if onComplete then onComplete() end
+        end)
+
+        State.activeTween:Play()
+    end
+
+    -- ================= HỆ THỐNG BAY RA CLAIM HIVE TRƯỚC =================
+    local function getPlayerHive()
+        local honeycombs = workspace:FindFirstChild("Honeycombs")
+        if not honeycombs then return nil end
+        for _, hive in ipairs(honeycombs:GetChildren()) do
+            local owner = hive:FindFirstChild("Owner")
+            if owner and owner.Value == LocalPlayer then
+                return hive
+            end
+        end
+        return nil
+    end
+
+    local function getHivePosition(hive)
+        if not hive then return nil end
+        local spawnPos = hive:FindFirstChild("SpawnPos")
+        if spawnPos and spawnPos:IsA("CFrameValue") then
+            return spawnPos.Value.Position
+        end
+        local base = hive:FindFirstChild("Base") or hive:FindFirstChild("Platform") or hive:FindFirstChild("Pad")
+        if base and base:IsA("BasePart") then
+            return base.Position
+        end
+        return getObjectPosition(hive)
+    end
+
+    local function findNearestUnclaimedHive()
+        local honeycombs = workspace:FindFirstChild("Honeycombs")
+        if not honeycombs then return nil, nil end
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local myPos = root and root.Position
+
+        local bestHive, bestId = nil, nil
+        local shortestDist = math.huge
+
+        for _, hive in ipairs(honeycombs:GetChildren()) do
+            local owner = hive:FindFirstChild("Owner")
+            if owner and owner.Value == nil then
+                local hiveIdObj = hive:FindFirstChild("HiveID")
+                local hiveId = (hiveIdObj and hiveIdObj.Value) or tonumber(string.match(hive.Name, "%d+"))
+                local hPos = getHivePosition(hive)
+                local dist = (myPos and hPos) and (hPos - myPos).Magnitude or 0
+                if dist < shortestDist then
+                    shortestDist = dist
+                    bestHive = hive
+                    bestId = hiveId
+                end
+            end
+        end
+        return bestHive, bestId
+    end
+
+    local function fireClaimHiveAction(hive, hiveId)
+        local events = S.ReplicatedStorage:FindFirstChild("Events")
+        local claimEvent = events and events:FindFirstChild("ClaimHive")
+        if claimEvent and hiveId then
+            pcall(function()
+                claimEvent:FireServer(hiveId)
+            end)
+        end
+        if fireproximityprompt and hive then
+            for _, desc in ipairs(hive:GetDescendants()) do
+                if desc:IsA("ProximityPrompt") then
+                    pcall(function()
+                        fireproximityprompt(desc)
+                    end)
+                end
+            end
+        end
+    end
+
+    local function flyAndClaimHive(forceManual)
+        if (not Config.AutoClaimHive and not forceManual) or getPlayerHive() then
+            return true
+        end
+        if State.isClaimingHive then
+            while State.isClaimingHive do task.wait(0.1) end
+            return getPlayerHive() ~= nil
+        end
+
+        local hive, hiveId = findNearestUnclaimedHive()
+        if not hive then return false end
+
+        local hivePos = getHivePosition(hive)
+        if not hivePos then return false end
+
+        State.isClaimingHive = true
+        State.isReadyToAttack = false
+        stopTween()
+
+        local arrived = false
+        tweenToPosition(hivePos, function()
+            arrived = true
+        end)
+
+        local timeout = tick() + 12
+        while not arrived and tick() < timeout and (Config.AutoClaimHive or forceManual) do
+            if getPlayerHive() then
+                stopTween()
+                break
+            end
+            local owner = hive:FindFirstChild("Owner")
+            if owner and owner.Value ~= nil then
+                stopTween()
+                State.isClaimingHive = false
+                return flyAndClaimHive(forceManual)
+            end
+            task.wait(0.1)
+        end
+
+        if (Config.AutoClaimHive or forceManual) and not getPlayerHive() then
+            for _ = 1, 4 do
+                if getPlayerHive() then break end
+                fireClaimHiveAction(hive, hiveId)
+                task.wait(0.35)
+            end
+        end
+
+        if getPlayerHive() then
+            task.wait(1.5)
+        end
+
+        State.isClaimingHive = false
+        return getPlayerHive() ~= nil
+    end
+
+    -- ================= HỆ THỐNG AUTO KILL + NÉ VICIOUS BEE + NÉ GAI + NHẶT TOKEN =================
+    local function getDangerZones(viciousPos, isMonster)
+        local dangers = {}
+        local particles = workspace:FindFirstChild("Particles")
+        if particles then
+            for _, obj in ipairs(particles:GetChildren()) do
+                if obj.Name == "WarningDisk" or string.find(obj.Name, "Spike") then
+                    local pos = getObjectPosition(obj)
+                    if pos then
+                        table.insert(dangers, { pos = pos, radius = Const.SPIKE_SAFE_RADIUS, kind = "Spike" })
+                    end
+                end
+            end
+        end
+
+        if isMonster and viciousPos then
+            table.insert(dangers, { pos = viciousPos, radius = Const.VICIOUS_SAFE_RADIUS, kind = "Vicious" })
+        end
+
+        return dangers
+    end
+
+    local function isPositionSafe(pos, dangers, extraMargin)
+        local margin = extraMargin or 0
+        for _, d in ipairs(dangers) do
+            local flatDist = (Vector2.new(pos.X, pos.Z) - Vector2.new(d.pos.X, d.pos.Z)).Magnitude
+            if flatDist < (d.radius + margin) then
+                if d.kind == "Vicious" and (pos.Y - d.pos.Y) >= 12 then
+                    -- an toàn trên không
+                else
+                    return false
+                end
+            end
+        end
+        return true
+    end
+
+    local function findSafeDodgePosition(centerPos, currentPos, dangers, hoverY)
+        local bestPos = nil
+        local shortestMove = math.huge
+
+        for radius = 16, 40, 6 do
+            for angleDeg = 0, 330, 30 do
+                local rad = math.rad(angleDeg)
+                local candidate = Vector3.new(
+                    centerPos.X + math.cos(rad) * radius,
+                    hoverY,
+                    centerPos.Z + math.sin(rad) * radius
+                )
+                if isPositionSafe(candidate, dangers, 1) then
+                    local moveDist = (Vector2.new(candidate.X, candidate.Z) - Vector2.new(currentPos.X, currentPos.Z)).Magnitude
+                    if moveDist < shortestMove then
+                        shortestMove = moveDist
+                        bestPos = candidate
+                    end
+                end
+            end
+            if bestPos then break end
+        end
+
+        return bestPos or (centerPos + Vector3.new(0, 22, 0))
+    end
+
+    local function findBestSafeToken(centerPos, currentPos, dangers)
+        local collectibles = workspace:FindFirstChild("Collectibles")
+        if not collectibles then return nil end
+
+        local bestTokenPos = nil
+        local shortestDist = math.huge
+
+        for _, item in ipairs(collectibles:GetChildren()) do
+            if item:IsA("BasePart") and item.Transparency < 0.6 then
+                local tPos = item.Position
+                local distFromFight = (Vector2.new(tPos.X, tPos.Z) - Vector2.new(centerPos.X, centerPos.Z)).Magnitude
+                if distFromFight <= 85 and isPositionSafe(tPos, dangers, 0) then
+                    local distFromPlayer = (tPos - currentPos).Magnitude
+                    if distFromPlayer < shortestDist then
+                        shortestDist = distFromPlayer
+                        bestTokenPos = tPos
+                    end
+                end
+            end
+        end
+
+        return bestTokenPos
+    end
+
+    local function getSafeWaypointToTarget(currentPos, targetPos, vPos, isMonster)
+        if not isMonster or not vPos then
+            return targetPos
+        end
+
+        local cur2D = Vector2.new(currentPos.X, currentPos.Z)
+        local tgt2D = Vector2.new(targetPos.X, targetPos.Z)
+        local vic2D = Vector2.new(vPos.X, vPos.Z)
+
+        local seg = tgt2D - cur2D
+        local segLen = seg.Magnitude
+        if segLen < 1 then
+            return targetPos
+        end
+
+        local proj = math.clamp((vic2D - cur2D):Dot(seg.Unit), 0, segLen)
+        local closestPt = cur2D + seg.Unit * proj
+        local distToVicious = (vic2D - closestPt).Magnitude
+
+        local avoidRadius = Const.VICIOUS_SAFE_RADIUS + 2
+        if distToVicious < avoidRadius then
+            local perp = Vector2.new(-seg.Unit.Y, seg.Unit.X)
+            local left2D = vic2D + perp * (avoidRadius + 3)
+            local right2D = vic2D - perp * (avoidRadius + 3)
+            local chosen2D = (left2D - cur2D).Magnitude < (right2D - cur2D).Magnitude and left2D or right2D
+
+            local safeY = math.max(targetPos.Y, vPos.Y + 12)
+            return Vector3.new(chosen2D.X, safeY, chosen2D.Y)
+        end
+
+        return targetPos
+    end
+
+    State.heartbeatConn = S.RunService.Heartbeat:Connect(function(dt)
+        if not UI.ScreenGui or not UI.ScreenGui.Parent then
+            if State.heartbeatConn then State.heartbeatConn:Disconnect() end
+            return
+        end
+
+        if State.isClaimingHive or not State.isReadyToAttack then
+            if State.wasCombatActive then
+                State.wasCombatActive = false
+                local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                if hum then hum.PlatformStand = false end
+            end
+            return
+        end
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if not Config.AutoKill or not root or not hum or hum.Health <= 0 then
+            if State.wasCombatActive then
+                State.wasCombatActive = false
+                if hum then hum.PlatformStand = false end
+            end
+            return
+        end
+
+        local found, vType, vPos = findVicious()
+        local isMonster = found and (vType == "Monster")
+        if found and vPos then
+            State.lastFightPos = vPos
+            State.lastFightTime = tick()
+            if isMonster then
+                State.wasFightingMonster = true
+            end
+        end
+
+        local isLootingDrop = (not found) and State.lastFightPos and (tick() - State.lastFightTime <= 6)
+
+        if not found and not isLootingDrop then
+            if State.wasCombatActive then
+                State.wasCombatActive = false
+                hum.PlatformStand = false
+            end
+            return
+        end
+
+        if State.isTweening then
+            stopTween()
+        end
+
+        if #State.cachedCharParts == 0 then
+            cacheCharacterParts(char)
+        end
+
+        State.wasCombatActive = true
+        hum.PlatformStand = true
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        setCharacterNoClip()
+
+        local dangers = getDangerZones(vPos, isMonster)
+        local fightCenter = vPos or State.lastFightPos
+        local targetMovePos = nil
+
+        if not isPositionSafe(root.Position, dangers, 0) then
+            local safeHeight = found and (fightCenter.Y + 15) or (fightCenter.Y + 4)
+            targetMovePos = findSafeDodgePosition(fightCenter, root.Position, dangers, safeHeight)
+        else
+            local tokenPos = findBestSafeToken(fightCenter, root.Position, dangers)
+            if tokenPos then
+                local rawTokenTarget = Vector3.new(tokenPos.X, tokenPos.Y + 2, tokenPos.Z)
+                targetMovePos = getSafeWaypointToTarget(root.Position, rawTokenTarget, vPos, isMonster)
+            elseif found and vType == "Thorn" then
+                targetMovePos = vPos + Vector3.new(0, 2, 0)
+            elseif found and isMonster then
+                local hoverPos = vPos + Vector3.new(0, 16, 0)
+                if isPositionSafe(hoverPos, dangers, 0) then
+                    targetMovePos = hoverPos
+                else
+                    targetMovePos = findSafeDodgePosition(vPos, root.Position, dangers, vPos.Y + 16)
+                end
+            else
+                targetMovePos = fightCenter + Vector3.new(0, 4, 0)
+            end
+        end
+
+        if targetMovePos then
+            local offset = targetMovePos - root.Position
+            local dist = offset.Magnitude
+            if dist > 0.3 then
+                local inDanger = not isPositionSafe(root.Position, dangers, 0)
+                local moveSpeed = inDanger and math.max(Config.TweenSpeed * 1.4, 100) or Config.TweenSpeed
+                local step = math.min(dist, moveSpeed * dt)
+                root.CFrame = CFrame.new(root.Position + offset.Unit * step)
+            end
+        end
+    end)
+
+    -- ================= QUẢN LÝ CACHE SERVER ĐÃ HOP (TTL RIÊNG TỪNG SERVER) =================
+    local function getVisitedServers()
+        local activeMap = {}
+        local now = os.time()
+        if isfile and readfile and isfile(Const.VISITED_FILE) then
+            local ok, data = pcall(function()
+                return S.HttpService:JSONDecode(readfile(Const.VISITED_FILE))
+            end)
+            if ok and type(data) == "table" and type(data.servers) == "table" then
+                local fallbackExp = (data.timestamp or now) + 1200
+                for jobId, val in pairs(data.servers) do
+                    local exp = (type(val) == "number") and val or fallbackExp
+                    if exp > now then
+                        activeMap[jobId] = exp
+                    end
+                end
+            end
+        end
+        return activeMap
+    end
+
+    local function saveVisitedServersMap(map)
+        if writefile then
+            pcall(function()
+                writefile(Const.VISITED_FILE, S.HttpService:JSONEncode({
+                    timestamp = os.time(),
+                    servers = map
+                }))
+            end)
+        end
+    end
+
+    local function saveVisitedServer(jobId, ttlSeconds)
+        if not jobId or jobId == "" then return end
+        local servers = getVisitedServers()
+        local newExp = os.time() + (ttlSeconds or 1200)
+        if not servers[jobId] or newExp > servers[jobId] then
+            servers[jobId] = newExp
+        end
+        saveVisitedServersMap(servers)
+    end
+
+    -- ================= BẢNG MÀU LIQUID GLASS CLEAR & KHỞI TẠO UI =================
+    local Theme = {
+        GLASS_BASE      = Color3.fromRGB(16, 24, 36),
+        GLASS_PANEL     = Color3.fromRGB(22, 34, 50),
+        GLASS_CARD      = Color3.fromRGB(28, 44, 64),
+        GLASS_RIM       = Color3.fromRGB(228, 246, 255),
+        GLASS_ACTIVE    = Color3.fromRGB(62, 148, 224),
+        CRYSTAL_CYAN    = Color3.fromRGB(125, 232, 255),
+        GOLD_BRIGHT     = Color3.fromRGB(255, 224, 110),
+        GIFTED_CYAN     = Color3.fromRGB(115, 248, 255),
+        TEXT_WHITE      = Color3.fromRGB(252, 254, 255),
+        TEXT_MUTED      = Color3.fromRGB(198, 220, 242),
+        BTN_TEXT_LIGHT  = Color3.fromRGB(255, 255, 255),
+        BTN_TEXT_DARK   = Color3.fromRGB(255, 255, 255),
+        ON_GREEN        = Color3.fromRGB(46, 204, 118),
+        OFF_AMBER       = Color3.fromRGB(58, 78, 106),
+        BTN_GREEN       = Color3.fromRGB(40, 186, 108),
+        BTN_ORANGE      = Color3.fromRGB(232, 154, 42),
+        BTN_RED         = Color3.fromRGB(222, 58, 70),
+        BTN_BLUE        = Color3.fromRGB(50, 142, 234),
+        FULL_WIDTH      = 580,
+        FULL_HEIGHT     = 365
+    }
+
+    do
+        local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
+        local oldGui = guiParent:FindFirstChild("ViciousHopMenu")
+        if oldGui then oldGui:Destroy() end
+
+        local ScreenGui = Instance.new("ScreenGui")
+        ScreenGui.Name = "ViciousHopMenu"
+        ScreenGui.ResetOnSpawn = false
+        local okParent = pcall(function() ScreenGui.Parent = guiParent end)
+        if not okParent then
+            ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+        end
+        UI.ScreenGui = ScreenGui
+
+        -- Thông báo nổi Liquid Glass Clear khi phát hiện Gifted Vicious Bee
+        UI.showAlertBanner = function(titleText, subText, accentColor)
+            if not UI.ScreenGui or not UI.ScreenGui.Parent then return end
+            local color = accentColor or Theme.GIFTED_CYAN
+
+            local oldBanner = UI.ScreenGui:FindFirstChild("GiftedAlertBanner")
+            if oldBanner then oldBanner:Destroy() end
+
+            local banner = Instance.new("Frame")
+            banner.Name = "GiftedAlertBanner"
+            banner.Size = UDim2.new(0, 390, 0, 62)
+            banner.Position = UDim2.new(0.5, -195, 0, -70)
+            banner.BorderSizePixel = 0
+            banner.ZIndex = 50
+            banner.Parent = UI.ScreenGui
+            Instance.new("UICorner", banner).CornerRadius = UDim.new(0, 14)
+
+            applyLiquidGlass(banner, {
+                color = Color3.fromRGB(16, 30, 46),
+                transparency = 0.36,
+                strokeColor = color,
+                strokeThickness = 1.9
+            })
+
+            local iconLbl = Instance.new("TextLabel")
+            iconLbl.Size = UDim2.new(0, 44, 1, 0)
+            iconLbl.Position = UDim2.new(0, 6, 0, 0)
+            iconLbl.BackgroundTransparency = 1
+            iconLbl.Text = "🌟"
+            iconLbl.Font = Enum.Font.GothamBlack
+            iconLbl.TextSize = 26
+            iconLbl.ZIndex = 51
+            iconLbl.Parent = banner
+
+            local tLbl = Instance.new("TextLabel")
+            tLbl.Size = UDim2.new(1, -86, 0, 24)
+            tLbl.Position = UDim2.new(0, 52, 0, 8)
+            tLbl.BackgroundTransparency = 1
+            tLbl.Text = titleText
+            tLbl.TextColor3 = color
+            tLbl.Font = Enum.Font.GothamBlack
+            tLbl.TextSize = 13
+            tLbl.TextXAlignment = Enum.TextXAlignment.Left
+            tLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            tLbl.ZIndex = 51
+            tLbl.Parent = banner
+            addGlassTextShadow(tLbl, 0.2)
+
+            local sLbl = Instance.new("TextLabel")
+            sLbl.Size = UDim2.new(1, -86, 0, 20)
+            sLbl.Position = UDim2.new(0, 52, 0, 32)
+            sLbl.BackgroundTransparency = 1
+            sLbl.Text = subText
+            sLbl.TextColor3 = Theme.TEXT_WHITE
+            sLbl.Font = Enum.Font.GothamSemibold
+            sLbl.TextSize = 11
+            sLbl.TextXAlignment = Enum.TextXAlignment.Left
+            sLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            sLbl.ZIndex = 51
+            sLbl.Parent = banner
+            addGlassTextShadow(sLbl, 0.25)
+
+            local dismissBtn = Instance.new("TextButton")
+            dismissBtn.Size = UDim2.new(0, 24, 0, 24)
+            dismissBtn.Position = UDim2.new(1, -30, 0.5, -12)
+            dismissBtn.Text = "✕"
+            dismissBtn.TextColor3 = Theme.TEXT_WHITE
+            dismissBtn.Font = Enum.Font.GothamBlack
+            dismissBtn.TextSize = 11
+            dismissBtn.AutoButtonColor = false
+            dismissBtn.ZIndex = 52
+            dismissBtn.Parent = banner
+            Instance.new("UICorner", dismissBtn).CornerRadius = UDim.new(0, 7)
+            applyLiquidGlass(dismissBtn, {
+                color = Color3.fromRGB(48, 76, 108),
+                transparency = 0.18,
+                strokeColor = Color3.fromRGB(245, 252, 255),
+                strokeThickness = 1.35
+            })
+            addGlassTextShadow(dismissBtn, 0.15)
+
+            dismissBtn.MouseButton1Click:Connect(function()
+                if banner and banner.Parent then banner:Destroy() end
+            end)
+
+            pcall(function()
+                S.TweenService:Create(banner, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+                    Position = UDim2.new(0.5, -195, 0, 14)
+                }):Play()
+            end)
+
+            task.spawn(function()
+                for i = 1, 2 do
+                    local snd = Instance.new("Sound")
+                    snd.SoundId = "rbxassetid://4590662766"
+                    snd.Volume = 2.5
+                    snd.PlaybackSpeed = (i == 2) and 1.2 or 1.0
+                    snd.Parent = workspace
+                    snd:Play()
+                    game:GetService("Debris"):AddItem(snd, 4)
+                    task.wait(0.35)
+                end
+            end)
+
+            task.delay(8, function()
+                if banner and banner.Parent then
+                    local tw = S.TweenService:Create(banner, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                        Position = UDim2.new(0.5, -195, 0, -70)
+                    })
+                    tw.Completed:Connect(function()
+                        if banner and banner.Parent then banner:Destroy() end
+                    end)
+                    tw:Play()
+                end
+            end)
+        end
+
+        local MainFrame = Instance.new("Frame")
+        MainFrame.Name = "MainFrame"
+        MainFrame.Size = UDim2.new(0, Theme.FULL_WIDTH, 0, Theme.FULL_HEIGHT)
+        MainFrame.Position = UDim2.new(0.5, -Theme.FULL_WIDTH / 2, 0.5, -Theme.FULL_HEIGHT / 2)
+        MainFrame.BorderSizePixel = 0
+        MainFrame.Active = true
+        MainFrame.ClipsDescendants = true
+        MainFrame.Parent = ScreenGui
+        UI.MainFrame = MainFrame
+
+        Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 16)
+        applyLiquidGlass(MainFrame, {
+            color = Theme.GLASS_BASE,
+            transparency = 0.44,
+            strokeColor = Theme.GLASS_RIM,
+            strokeThickness = 1.65,
+            sheenTopTrans = 0.10,
+            sheenMidTrans = 0.44,
+            sheenBotTrans = 0.22
+        })
+
+        UI.shutdownHub = function()
+            Config.AutoHop = false
+            Config.AutoKill = false
+            State.cancelHop = true
+            saveStats()
+            stopTween()
+            ScreenGui:Destroy()
+        end
+    end
+
+    -- ================= Ô TRÒN AVATAR + CHỮ "Kiet Maximus" (LIQUID GLASS) =================
+    do
+        local FloatingWidget = Instance.new("Frame")
+        FloatingWidget.Name = "FloatingToggleWidget"
+        FloatingWidget.Size = UDim2.new(0, 96, 0, 76)
+        FloatingWidget.Position = UDim2.new(0, 16, 0.5, -38)
+        FloatingWidget.BackgroundTransparency = 1
+        FloatingWidget.ZIndex = 20
+        FloatingWidget.Parent = UI.ScreenGui
+
+        local FloatingCircle = Instance.new("Frame")
+        FloatingCircle.Name = "FloatingToggleCircle"
+        FloatingCircle.Size = UDim2.new(0, 54, 0, 54)
+        FloatingCircle.Position = UDim2.new(0.5, -27, 0, 0)
+        FloatingCircle.ClipsDescendants = true
+        FloatingCircle.ZIndex = 21
+        FloatingCircle.Parent = FloatingWidget
+        Instance.new("UICorner", FloatingCircle).CornerRadius = UDim.new(1, 0)
+
+        local CircleStroke = applyLiquidGlass(FloatingCircle, {
+            color = Color3.fromRGB(22, 34, 48),
+            transparency = 0.26,
+            strokeColor = Theme.CRYSTAL_CYAN,
+            strokeThickness = 2.2
+        })
+
+        local CircleImage = Instance.new("ImageLabel")
+        CircleImage.Name = "CircleAvatar"
+        CircleImage.Size = UDim2.new(1, 0, 1, 0)
+        CircleImage.BackgroundTransparency = 1
+        CircleImage.ScaleType = Enum.ScaleType.Crop
+        CircleImage.ZIndex = 23
+        CircleImage.Parent = FloatingCircle
+        Instance.new("UICorner", CircleImage).CornerRadius = UDim.new(1, 0)
+
+        local AvatarNameLabel = Instance.new("TextLabel")
+        AvatarNameLabel.Name = "AvatarNameLabel"
+        AvatarNameLabel.Size = UDim2.new(1, 0, 0, 18)
+        AvatarNameLabel.Position = UDim2.new(0, 0, 0, 57)
+        AvatarNameLabel.BackgroundTransparency = 1
+        AvatarNameLabel.Text = "Kiet Maximus"
+        AvatarNameLabel.TextColor3 = Theme.CRYSTAL_CYAN
+        AvatarNameLabel.Font = Enum.Font.GothamBlack
+        AvatarNameLabel.TextSize = 12
+        AvatarNameLabel.ZIndex = 22
+        AvatarNameLabel.Parent = FloatingWidget
+        addGlassTextShadow(AvatarNameLabel, 0.15)
+
+        local function formatAssetUrl(rawInput)
+            local clean = string.gsub(rawInput or "", "%s+", "")
+            if clean == "" or clean == "0" or clean == "rbxassetid://0" then
+                return ""
+            end
+            local numericId = string.match(clean, "%d+")
+            if numericId then
+                return "rbxthumb://type=Asset&id=" .. numericId .. "&w=150&h=150"
+            end
+            return clean
+        end
+
+        UI.applyCircleImage = function()
+            local url = formatAssetUrl(Config.ToggleImageId)
+            if url ~= "" then
+                CircleImage.Image = url
+                return
+            end
+
+            if writefile and getcustomasset then
+                local okAsset, asset = pcall(function()
+                    if not isfile or not isfile(Const.AVATAR_CACHE_FILE) then
+                        writefile(Const.AVATAR_CACHE_FILE, decodeBase64(Const.EMBEDDED_AVATAR_B64))
+                    end
+                    return getcustomasset(Const.AVATAR_CACHE_FILE)
+                end)
+                if okAsset and asset and asset ~= "" then
+                    CircleImage.Image = asset
+                    return
+                end
+            end
+        end
+        UI.applyCircleImage()
+
+        UI.toggleMenuVisibility = function()
+            UI.MainFrame.Visible = not UI.MainFrame.Visible
+            CircleStroke.Color = UI.MainFrame.Visible and Theme.CRYSTAL_CYAN or Color3.fromRGB(165, 195, 220)
+            AvatarNameLabel.TextColor3 = UI.MainFrame.Visible and Theme.CRYSTAL_CYAN or Theme.TEXT_MUTED
+        end
+
+        local ToggleHitbox = Instance.new("TextButton")
+        ToggleHitbox.Name = "ToggleHitbox"
+        ToggleHitbox.Size = UDim2.new(1, 0, 1, 0)
+        ToggleHitbox.BackgroundTransparency = 1
+        ToggleHitbox.Text = ""
+        ToggleHitbox.ZIndex = 25
+        ToggleHitbox.Parent = FloatingWidget
+
+        local draggingCircle, circleMoved, circleDragStart, circleStartPos = false, false, nil, nil
+        ToggleHitbox.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                draggingCircle = true
+                circleMoved = false
+                circleDragStart = input.Position
+                circleStartPos = FloatingWidget.Position
+            end
+        end)
+        S.UserInputService.InputChanged:Connect(function(input)
+            if draggingCircle and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - circleDragStart
+                if delta.Magnitude > 5 then
+                    circleMoved = true
+                end
+                FloatingWidget.Position = UDim2.new(
+                    circleStartPos.X.Scale,
+                    circleStartPos.X.Offset + delta.X,
+                    circleStartPos.Y.Scale,
+                    circleStartPos.Y.Offset + delta.Y
+                )
+            end
+        end)
+        S.UserInputService.InputEnded:Connect(function(input)
+            if draggingCircle and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                draggingCircle = false
+                if not circleMoved then
+                    UI.toggleMenuVisibility()
+                end
+            end
+        end)
+    end
+
+    -- ================= THANH TIÊU ĐỀ TRÊN CÙNG & SIDEBAR (5 TAB) =================
+    do
+        local TopBar = Instance.new("Frame")
+        TopBar.Name = "TopBar"
+        TopBar.Size = UDim2.new(1, 0, 0, 50)
+        TopBar.BorderSizePixel = 0
+        TopBar.Parent = UI.MainFrame
+        Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 16)
+        applyLiquidGlass(TopBar, {
+            color = Color3.fromRGB(24, 38, 56),
+            transparency = 0.50,
+            strokeThickness = 1.1,
+            sheenTopTrans = 0.08,
+            sheenMidTrans = 0.40,
+            sheenBotTrans = 0.28
+        })
+
+        local HeaderDivider = Instance.new("Frame")
+        HeaderDivider.Size = UDim2.new(1, -24, 0, 1)
+        HeaderDivider.Position = UDim2.new(0, 12, 1, -1)
+        HeaderDivider.BackgroundColor3 = Theme.GLASS_RIM
+        HeaderDivider.BackgroundTransparency = 0.48
+        HeaderDivider.BorderSizePixel = 0
+        HeaderDivider.Parent = TopBar
+
+        local LogoTitle = Instance.new("TextLabel")
+        LogoTitle.Size = UDim2.new(0, 158, 1, 0)
+        LogoTitle.Position = UDim2.new(0, 12, 0, 0)
+        LogoTitle.BackgroundTransparency = 1
+        LogoTitle.Text = "Maximus Hub 🐝"
+        LogoTitle.TextColor3 = Theme.TEXT_WHITE
+        LogoTitle.Font = Enum.Font.FredokaOne
+        LogoTitle.TextSize = 19
+        LogoTitle.TextXAlignment = Enum.TextXAlignment.Left
+        LogoTitle.Parent = TopBar
+        addGlassTextShadow(LogoTitle, 0.2)
+
+        local UserBadge = Instance.new("Frame")
+        UserBadge.Name = "UserBadge"
+        UserBadge.Size = UDim2.new(0, 160, 0, 26)
+        UserBadge.Position = UDim2.new(0, 174, 0.5, -13)
+        UserBadge.BorderSizePixel = 0
+        UserBadge.Parent = TopBar
+        Instance.new("UICorner", UserBadge).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(UserBadge, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeThickness = 1.25
+        })
+
+        local TopUserLabel = Instance.new("TextLabel")
+        TopUserLabel.Name = "TopUserLabel"
+        TopUserLabel.Size = UDim2.new(1, -12, 1, 0)
+        TopUserLabel.Position = UDim2.new(0, 6, 0, 0)
+        TopUserLabel.BackgroundTransparency = 1
+        TopUserLabel.Text = "TKiet Maximus"
+        TopUserLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+        TopUserLabel.Font = Enum.Font.GothamBlack
+        TopUserLabel.TextSize = 12
+        TopUserLabel.TextXAlignment = Enum.TextXAlignment.Center
+        TopUserLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        TopUserLabel.Parent = UserBadge
+        UI.TopUserLabel = TopUserLabel
+
+        local UserTextGrad = Instance.new("UIGradient")
+        UserTextGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.45, Color3.fromRGB(215, 246, 255)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(115, 224, 255))
+        })
+        UserTextGrad.Rotation = 90
+        UserTextGrad.Parent = TopUserLabel
+        addGlassTextShadow(TopUserLabel, 0.2)
+
+        local KeyTimerBadge = Instance.new("Frame")
+        KeyTimerBadge.Name = "KeyTimerBadge"
+        KeyTimerBadge.Size = UDim2.new(0, 148, 0, 26)
+        KeyTimerBadge.Position = UDim2.new(0, 340, 0.5, -13)
+        KeyTimerBadge.BorderSizePixel = 0
+        KeyTimerBadge.Parent = TopBar
+        Instance.new("UICorner", KeyTimerBadge).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(KeyTimerBadge, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeThickness = 1.25
+        })
+
+        local TopKeyTimeLabel = Instance.new("TextLabel")
+        TopKeyTimeLabel.Size = UDim2.new(1, -10, 1, 0)
+        TopKeyTimeLabel.Position = UDim2.new(0, 5, 0, 0)
+        TopKeyTimeLabel.BackgroundTransparency = 1
+        TopKeyTimeLabel.Text = "🔑 Đang tải..."
+        TopKeyTimeLabel.TextColor3 = Theme.CRYSTAL_CYAN
+        TopKeyTimeLabel.Font = Enum.Font.GothamBlack
+        TopKeyTimeLabel.TextSize = 11
+        TopKeyTimeLabel.Parent = KeyTimerBadge
+        UI.TopKeyTimeLabel = TopKeyTimeLabel
+        addGlassTextShadow(TopKeyTimeLabel, 0.2)
+
+        local MinBtn = Instance.new("TextButton")
+        MinBtn.Name = "MinBtn"
+        MinBtn.Size = UDim2.new(0, 32, 0, 32)
+        MinBtn.Position = UDim2.new(1, -82, 0.5, -16)
+        MinBtn.Text = "—"
+        MinBtn.TextColor3 = Theme.TEXT_WHITE
+        MinBtn.Font = Enum.Font.GothamBlack
+        MinBtn.TextSize = 15
+        MinBtn.AutoButtonColor = false
+        MinBtn.Parent = TopBar
+        Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(MinBtn, {
+            color = Color3.fromRGB(232, 168, 42),
+            transparency = 0.14,
+            strokeColor = Color3.fromRGB(255, 245, 200),
+            strokeThickness = 1.55
+        })
+        addGlassTextShadow(MinBtn, 0.12)
+
+        local CloseBtn = Instance.new("TextButton")
+        CloseBtn.Name = "CloseBtn"
+        CloseBtn.Size = UDim2.new(0, 32, 0, 32)
+        CloseBtn.Position = UDim2.new(1, -44, 0.5, -16)
+        CloseBtn.Text = "✕"
+        CloseBtn.TextColor3 = Theme.TEXT_WHITE
+        CloseBtn.Font = Enum.Font.GothamBlack
+        CloseBtn.TextSize = 15
+        CloseBtn.AutoButtonColor = false
+        CloseBtn.Parent = TopBar
+        Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(CloseBtn, {
+            color = Color3.fromRGB(224, 56, 68),
+            transparency = 0.14,
+            strokeColor = Color3.fromRGB(255, 210, 215),
+            strokeThickness = 1.55
+        })
+        addGlassTextShadow(CloseBtn, 0.12)
+
+        local draggingWindow, dragStart, startPos
+        TopBar.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                draggingWindow = true
+                dragStart = input.Position
+                startPos = UI.MainFrame.Position
+            end
+        end)
+        S.UserInputService.InputChanged:Connect(function(input)
+            if draggingWindow and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStart
+                UI.MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            end
+        end)
+        S.UserInputService.InputEnded:Connect(function(input)
+            if draggingWindow and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                draggingWindow = false
+            end
+        end)
+
+        local BodyContainer = Instance.new("Frame")
+        BodyContainer.Name = "BodyContainer"
+        BodyContainer.Size = UDim2.new(1, 0, 1, -50)
+        BodyContainer.Position = UDim2.new(0, 0, 0, 50)
+        BodyContainer.BackgroundTransparency = 1
+        BodyContainer.Parent = UI.MainFrame
+
+        local minimized = false
+        MinBtn.MouseButton1Click:Connect(function()
+            minimized = not minimized
+            BodyContainer.Visible = not minimized
+            UI.MainFrame.Size = minimized and UDim2.new(0, Theme.FULL_WIDTH, 0, 50) or UDim2.new(0, Theme.FULL_WIDTH, 0, Theme.FULL_HEIGHT)
+            MinBtn.Text = minimized and "+" or "—"
+        end)
+
+        CloseBtn.MouseButton1Click:Connect(UI.shutdownHub)
+
+        local Sidebar = Instance.new("Frame")
+        Sidebar.Name = "Sidebar"
+        Sidebar.Size = UDim2.new(0, 88, 1, 0)
+        Sidebar.Position = UDim2.new(0, 0, 0, 0)
+        Sidebar.BackgroundColor3 = Color3.fromRGB(18, 28, 42)
+        Sidebar.BackgroundTransparency = 0.56
+        Sidebar.BorderSizePixel = 0
+        Sidebar.Parent = BodyContainer
+
+        local SideDivider = Instance.new("Frame")
+        SideDivider.Size = UDim2.new(0, 1, 1, -12)
+        SideDivider.Position = UDim2.new(1, -1, 0, 6)
+        SideDivider.BackgroundColor3 = Theme.GLASS_RIM
+        SideDivider.BackgroundTransparency = 0.50
+        SideDivider.BorderSizePixel = 0
+        SideDivider.Parent = Sidebar
+
+        local PageArea = Instance.new("Frame")
+        PageArea.Name = "PageArea"
+        PageArea.Size = UDim2.new(1, -104, 1, -16)
+        PageArea.Position = UDim2.new(0, 96, 0, 8)
+        PageArea.BackgroundTransparency = 1
+        PageArea.Parent = BodyContainer
+
+        local tabs = {}
+        UI.selectTab = function(name)
+            for tabName, info in pairs(tabs) do
+                local isSelected = (tabName == name)
+                info.page.Visible = isSelected
+                info.btn.BackgroundColor3 = isSelected and Theme.GLASS_ACTIVE or Color3.fromRGB(28, 44, 66)
+                info.btn.BackgroundTransparency = isSelected and 0.24 or 0.68
+                info.stroke.Color = isSelected and Theme.CRYSTAL_CYAN or Color3.fromRGB(185, 215, 240)
+                info.stroke.Thickness = isSelected and 1.65 or 1.1
+                info.sheen.Enabled = isSelected
+                info.iconLbl.TextColor3 = isSelected and Theme.CRYSTAL_CYAN or Color3.fromRGB(212, 230, 248)
+                info.nameLbl.TextColor3 = isSelected and Theme.TEXT_WHITE or Color3.fromRGB(205, 226, 245)
+            end
+        end
+
+        local function createSidebarTab(orderIndex, tabKey, iconText, labelText)
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, -14, 0, 52)
+            btn.Position = UDim2.new(0, 7, 0, 8 + (orderIndex - 1) * 58)
+            btn.BackgroundColor3 = Color3.fromRGB(28, 44, 66)
+            btn.BackgroundTransparency = 0.68
+            btn.Text = ""
+            btn.AutoButtonColor = false
+            btn.Parent = Sidebar
+            Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 12)
+
+            local stroke = applyLiquidGlass(btn, {
+                color = Color3.fromRGB(28, 44, 66),
+                transparency = 0.68,
+                strokeColor = Color3.fromRGB(185, 215, 240),
+                strokeThickness = 1.1
+            })
+            local sheen = btn:FindFirstChild("GlassSheenGrad")
+            if sheen then sheen.Enabled = false end
+
+            local iconLbl = Instance.new("TextLabel")
+            iconLbl.Size = UDim2.new(1, 0, 0, 26)
+            iconLbl.Position = UDim2.new(0, 0, 0, 4)
+            iconLbl.BackgroundTransparency = 1
+            iconLbl.Text = iconText
+            iconLbl.TextColor3 = Color3.fromRGB(212, 230, 248)
+            iconLbl.Font = Enum.Font.GothamBold
+            iconLbl.TextSize = 19
+            iconLbl.Parent = btn
+
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.Size = UDim2.new(1, 0, 0, 16)
+            nameLbl.Position = UDim2.new(0, 0, 0, 31)
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.Text = labelText
+            nameLbl.TextColor3 = Color3.fromRGB(205, 226, 245)
+            nameLbl.Font = Enum.Font.GothamBold
+            nameLbl.TextSize = 10
+            nameLbl.Parent = btn
+            addGlassTextShadow(nameLbl, 0.25)
+
+            local page = Instance.new("Frame")
+            page.Name = tabKey .. "_Page"
+            page.Size = UDim2.new(1, 0, 1, 0)
+            page.BackgroundTransparency = 1
+            page.Visible = false
+            page.Parent = PageArea
+
+            tabs[tabKey] = {
+                btn = btn,
+                stroke = stroke,
+                sheen = sheen,
+                iconLbl = iconLbl,
+                nameLbl = nameLbl,
+                page = page
+            }
+
+            btn.MouseButton1Click:Connect(function()
+                UI.selectTab(tabKey)
+            end)
+
+            return page
+        end
+
+        UI.MainPage    = createSidebarTab(1, "MAIN", "🏠", "MAIN")
+        UI.InfoPage    = createSidebarTab(2, "INFO", "👤", "INFO")
+        UI.StatsPage   = createSidebarTab(3, "STATS", "📊", "STATS")
+        UI.WebhookPage = createSidebarTab(4, "WEBHOOK", "🔔", "WEBHOOK")
+        UI.MiscPage    = createSidebarTab(5, "MISC", "⚙️", "MISC")
+    end
+
+    -- ================= HÀM DỰNG THÀNH PHẦN UI LIQUID GLASS CLEAR =================
+    local function createHoneyCard(parent, titleText, posUDim2, sizeUDim2, options)
+        options = options or {}
+        local isCollapsible = (options.collapsible == true)
+        local isOpen = (options.defaultOpen ~= false)
+        local onToggleCollapse = options.onToggleCollapse
+
+        local card = Instance.new("Frame")
+        card.Size = isOpen and sizeUDim2 or UDim2.new(sizeUDim2.X.Scale, sizeUDim2.X.Offset, 0, 38)
+        card.Position = posUDim2
+        card.BorderSizePixel = 0
+        card.ClipsDescendants = true
+        card.Parent = parent
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 14)
+
+        applyLiquidGlass(card, {
+            color = Theme.GLASS_PANEL,
+            transparency = 0.52,
+            strokeColor = Theme.GLASS_RIM,
+            strokeThickness = 1.4,
+            sheenTopTrans = 0.12,
+            sheenMidTrans = 0.45,
+            sheenBotTrans = 0.25
+        })
+
+        local title = Instance.new("TextLabel")
+        title.Size = isCollapsible and UDim2.new(1, -46, 0, 28) or UDim2.new(1, -20, 0, 28)
+        title.Position = UDim2.new(0, 12, 0, 5)
+        title.BackgroundTransparency = 1
+        title.Text = titleText
+        title.TextColor3 = Theme.TEXT_WHITE
+        title.Font = Enum.Font.GothamBlack
+        title.TextSize = 13
+        title.TextXAlignment = isCollapsible and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
+        title.Parent = card
+        addGlassTextShadow(title, 0.2)
+
+        local line = Instance.new("Frame")
+        line.Size = UDim2.new(1, -24, 0, 1)
+        line.Position = UDim2.new(0, 12, 0, 36)
+        line.BackgroundColor3 = Theme.GLASS_RIM
+        line.BackgroundTransparency = 0.55
+        line.BorderSizePixel = 0
+        line.Visible = isOpen
+        line.Parent = card
+
+        local contentContainer = Instance.new("Frame")
+        contentContainer.Name = "Content"
+        contentContainer.Size = UDim2.new(1, 0, 1, -38)
+        contentContainer.Position = UDim2.new(0, 0, 0, 38)
+        contentContainer.BackgroundTransparency = 1
+        contentContainer.Visible = isOpen
+        contentContainer.Parent = card
+
+        if isCollapsible then
+            local collapseBtn = Instance.new("TextButton")
+            collapseBtn.Name = "CollapseBtn"
+            collapseBtn.Size = UDim2.new(0, 28, 0, 23)
+            collapseBtn.Position = UDim2.new(1, -36, 0, 7)
+            collapseBtn.Text = isOpen and "▼" or "▶"
+            collapseBtn.TextColor3 = Theme.CRYSTAL_CYAN
+            collapseBtn.Font = Enum.Font.GothamBlack
+            collapseBtn.TextSize = 11
+            collapseBtn.AutoButtonColor = false
+            collapseBtn.Parent = card
+            Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 7)
+
+            applyLiquidGlass(collapseBtn, {
+                color = Color3.fromRGB(40, 66, 96),
+                transparency = 0.22,
+                strokeColor = Theme.CRYSTAL_CYAN,
+                strokeThickness = 1.35
+            })
+            addGlassTextShadow(collapseBtn, 0.15)
+
+            local headerHitbox = Instance.new("TextButton")
+            headerHitbox.Size = UDim2.new(1, -42, 0, 36)
+            headerHitbox.Position = UDim2.new(0, 0, 0, 0)
+            headerHitbox.BackgroundTransparency = 1
+            headerHitbox.Text = ""
+            headerHitbox.Parent = card
+
+            local function toggleSection()
+                isOpen = not isOpen
+                collapseBtn.Text = isOpen and "▼" or "▶"
+                collapseBtn.BackgroundColor3 = isOpen and Color3.fromRGB(40, 66, 96) or Theme.GLASS_ACTIVE
+                line.Visible = isOpen
+                contentContainer.Visible = isOpen
+                card.Size = isOpen and sizeUDim2 or UDim2.new(sizeUDim2.X.Scale, sizeUDim2.X.Offset, 0, 38)
+                if onToggleCollapse then
+                    onToggleCollapse(isOpen)
+                end
+            end
+
+            collapseBtn.MouseButton1Click:Connect(toggleSection)
+            headerHitbox.MouseButton1Click:Connect(toggleSection)
+        end
+
+        return contentContainer, card
+    end
+
+    local function createHoneyToggle(parent, posY, labelText, hasCheckBadge, initialState, onToggle)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -24, 0, 28)
+        row.Position = UDim2.new(0, 12, 0, posY)
+        row.BackgroundTransparency = 1
+        row.Parent = parent
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -86, 1, 0)
+        lbl.Position = UDim2.new(0, 0, 0, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = labelText
+        lbl.TextColor3 = Theme.TEXT_WHITE
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 13
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = row
+        addGlassTextShadow(lbl, 0.25)
+
+        local pill = Instance.new("TextButton")
+        pill.Size = UDim2.new(0, 78, 0, 26)
+        pill.Position = UDim2.new(1, -78, 0.5, -13)
+        pill.Text = ""
+        pill.AutoButtonColor = false
+        pill.Parent = row
+        Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+        local pillStroke = applyLiquidGlass(pill, {
+            color = Theme.ON_GREEN,
+            transparency = 0.14,
+            strokeThickness = 1.55
+        })
+
+        local stateText = Instance.new("TextLabel")
+        stateText.Size = UDim2.new(0, 38, 1, 0)
+        stateText.BackgroundTransparency = 1
+        stateText.Font = Enum.Font.GothamBlack
+        stateText.TextSize = 11
+        stateText.TextColor3 = Theme.BTN_TEXT_LIGHT
+        stateText.Parent = pill
+        addGlassTextShadow(stateText, 0.15)
+
+        local knob = Instance.new("Frame")
+        knob.Size = UDim2.new(0, 19, 0, 19)
+        knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        knob.BackgroundTransparency = 0
+        knob.BorderSizePixel = 0
+        knob.Parent = pill
+        Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+        local knobStroke = Instance.new("UIStroke")
+        knobStroke.Color = Color3.fromRGB(255, 255, 255)
+        knobStroke.Thickness = 1.2
+        knobStroke.Transparency = 0.15
+        knobStroke.Parent = knob
+
+        local checkLbl = Instance.new("TextLabel")
+        checkLbl.Size = UDim2.new(1, 0, 1, 0)
+        checkLbl.BackgroundTransparency = 1
+        checkLbl.Text = hasCheckBadge and "✓" or ""
+        checkLbl.TextColor3 = Color3.fromRGB(24, 145, 92)
+        checkLbl.Font = Enum.Font.GothamBlack
+        checkLbl.TextSize = 12
+        checkLbl.Parent = knob
+
+        local currentState = initialState
+        local function updateVisual(state)
+            currentState = state
+            if state then
+                pill.BackgroundColor3 = Theme.ON_GREEN
+                pill.BackgroundTransparency = 0.14
+                pillStroke.Color = Color3.fromRGB(185, 255, 215)
+                stateText.Text = "ON"
+                stateText.TextColor3 = Theme.BTN_TEXT_LIGHT
+                stateText.Position = UDim2.new(0, 8, 0, 0)
+                knob.Position = UDim2.new(1, -23, 0.5, -9.5)
+                knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+                checkLbl.Visible = hasCheckBadge
+            else
+                pill.BackgroundColor3 = Theme.OFF_AMBER
+                pill.BackgroundTransparency = 0.24
+                pillStroke.Color = Color3.fromRGB(205, 228, 250)
+                stateText.Text = "OFF"
+                stateText.TextColor3 = Color3.fromRGB(235, 246, 255)
+                stateText.Position = UDim2.new(1, -43, 0, 0)
+                knob.Position = UDim2.new(0, 4, 0.5, -9.5)
+                knob.BackgroundColor3 = Color3.fromRGB(236, 246, 255)
+                checkLbl.Visible = false
+            end
+        end
+
+        updateVisual(initialState)
+
+        pill.MouseButton1Click:Connect(function()
+            local nextVal = not currentState
+            updateVisual(nextVal)
+            if onToggle then onToggle(nextVal) end
+        end)
+
+        return updateVisual
+    end
+
+    local function createHoneyActionBtn(parent, posUDim2, sizeUDim2, textStr, mainColor, shadowColor, textColor)
+        local resolvedTextColor = Theme.BTN_TEXT_LIGHT
+
+        local shadow = Instance.new("Frame")
+        shadow.Size = sizeUDim2
+        shadow.Position = UDim2.new(posUDim2.X.Scale, posUDim2.X.Offset, posUDim2.Y.Scale, posUDim2.Y.Offset + 3)
+        shadow.BackgroundColor3 = shadowColor
+        shadow.BackgroundTransparency = 0.42
+        shadow.BorderSizePixel = 0
+        shadow.Parent = parent
+        Instance.new("UICorner", shadow).CornerRadius = UDim.new(0, 11)
+
+        local btn = Instance.new("TextButton")
+        btn.Size = sizeUDim2
+        btn.Position = posUDim2
+        btn.Text = textStr
+        btn.TextColor3 = resolvedTextColor
+        btn.Font = Enum.Font.GothamBlack
+        btn.TextSize = 11
+        btn.TextWrapped = true
+        btn.AutoButtonColor = false
+        btn.Parent = parent
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 11)
+
+        applyLiquidGlass(btn, {
+            color = mainColor,
+            transparency = 0.14,
+            strokeColor = Color3.fromRGB(255, 255, 255),
+            strokeThickness = 1.65,
+            strokeTopTrans = 0.04,
+            strokeMidTrans = 0.36,
+            strokeBotTrans = 0.12,
+            sheenTopTrans = 0.05,
+            sheenMidTrans = 0.28,
+            sheenBotTrans = 0.15
+        })
+
+        local textStroke = addGlassTextShadow(btn, 0.12)
+
+        return btn, shadow, textStroke
+    end
+
+    local function createCompactStepper(parent, posUDim2, sizeUDim2, titleText, initialVal, minVal, maxVal, onChange)
+        local box = Instance.new("Frame")
+        box.Size = sizeUDim2
+        box.Position = posUDim2
+        box.BorderSizePixel = 0
+        box.Parent = parent
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 10)
+
+        applyLiquidGlass(box, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.50,
+            strokeThickness = 1.25
+        })
+
+        local title = Instance.new("TextLabel")
+        title.Size = UDim2.new(1, -6, 0, 16)
+        title.Position = UDim2.new(0, 3, 0, 3)
+        title.BackgroundTransparency = 1
+        title.Text = titleText
+        title.TextColor3 = Theme.TEXT_MUTED
+        title.Font = Enum.Font.GothamBold
+        title.TextSize = 10
+        title.TextTruncate = Enum.TextTruncate.AtEnd
+        title.Parent = box
+        addGlassTextShadow(title, 0.25)
+
+        local subBtn = Instance.new("TextButton")
+        subBtn.Size = UDim2.new(0, 26, 0, 21)
+        subBtn.Position = UDim2.new(0, 5, 0, 21)
+        subBtn.Text = "-"
+        subBtn.TextColor3 = Theme.TEXT_WHITE
+        subBtn.Font = Enum.Font.GothamBlack
+        subBtn.TextSize = 15
+        subBtn.AutoButtonColor = false
+        subBtn.Parent = box
+        Instance.new("UICorner", subBtn).CornerRadius = UDim.new(0, 6)
+        applyLiquidGlass(subBtn, {
+            color = Color3.fromRGB(48, 84, 124),
+            transparency = 0.18,
+            strokeColor = Theme.CRYSTAL_CYAN,
+            strokeThickness = 1.35
+        })
+        addGlassTextShadow(subBtn, 0.12)
+
+        local valLbl = Instance.new("TextLabel")
+        valLbl.Size = UDim2.new(1, -62, 0, 21)
+        valLbl.Position = UDim2.new(0, 31, 0, 21)
+        valLbl.BackgroundTransparency = 1
+        valLbl.Text = tostring(initialVal) .. "s"
+        valLbl.TextColor3 = Theme.TEXT_WHITE
+        valLbl.Font = Enum.Font.GothamBlack
+        valLbl.TextSize = 12
+        valLbl.Parent = box
+        addGlassTextShadow(valLbl, 0.2)
+
+        local addBtn = Instance.new("TextButton")
+        addBtn.Size = UDim2.new(0, 26, 0, 21)
+        addBtn.Position = UDim2.new(1, -31, 0, 21)
+        addBtn.Text = "+"
+        addBtn.TextColor3 = Theme.TEXT_WHITE
+        addBtn.Font = Enum.Font.GothamBlack
+        addBtn.TextSize = 15
+        addBtn.AutoButtonColor = false
+        addBtn.Parent = box
+        Instance.new("UICorner", addBtn).CornerRadius = UDim.new(0, 6)
+        applyLiquidGlass(addBtn, {
+            color = Color3.fromRGB(48, 84, 124),
+            transparency = 0.18,
+            strokeColor = Theme.CRYSTAL_CYAN,
+            strokeThickness = 1.35
+        })
+        addGlassTextShadow(addBtn, 0.12)
+
+        local val = initialVal
+        subBtn.MouseButton1Click:Connect(function()
+            val = math.clamp(val - 1, minVal, maxVal)
+            valLbl.Text = tostring(val) .. "s"
+            onChange(val)
+        end)
+        addBtn.MouseButton1Click:Connect(function()
+            val = math.clamp(val + 1, minVal, maxVal)
+            valLbl.Text = tostring(val) .. "s"
+            onChange(val)
+        end)
+    end
+
+    -- ================= TAB 1: MAIN =================
+    do
+        local LeftCard = createHoneyCard(
+            UI.MainPage,
+            "AUTO HOP",
+            UDim2.new(0, 0, 0, 0),
+            UDim2.new(0.5, -5, 1, 0),
+            { collapsible = true, defaultOpen = true }
+        )
+
+        createHoneyToggle(LeftCard, 6, "Auto Hop Server", false, Config.AutoHop, function(state)
+            Config.AutoHop = state
+            saveConfig()
+            if not Config.AutoHop then
+                State.cancelHop = true
+            end
+            local found = UI.updateRadar()
+            if Config.AutoHop and not found then
+                task.spawn(function() UI.startServerHop(false) end)
+            end
+        end)
+
+        local FieldDisplayRow = Instance.new("Frame")
+        FieldDisplayRow.Size = UDim2.new(1, -24, 0, 32)
+        FieldDisplayRow.Position = UDim2.new(0, 12, 0, 42)
+        FieldDisplayRow.BackgroundTransparency = 1
+        FieldDisplayRow.Parent = LeftCard
+
+        local FieldTitleLbl = Instance.new("TextLabel")
+        FieldTitleLbl.Size = UDim2.new(0, 74, 1, 0)
+        FieldTitleLbl.BackgroundTransparency = 1
+        FieldTitleLbl.Text = "Target Field:"
+        FieldTitleLbl.TextColor3 = Theme.TEXT_WHITE
+        FieldTitleLbl.Font = Enum.Font.GothamBold
+        FieldTitleLbl.TextSize = 12
+        FieldTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+        FieldTitleLbl.Parent = FieldDisplayRow
+        addGlassTextShadow(FieldTitleLbl, 0.25)
+
+        local FieldPillBox = Instance.new("Frame")
+        FieldPillBox.Size = UDim2.new(1, -78, 0, 28)
+        FieldPillBox.Position = UDim2.new(0, 78, 0.5, -14)
+        FieldPillBox.BorderSizePixel = 0
+        FieldPillBox.Parent = FieldDisplayRow
+        Instance.new("UICorner", FieldPillBox).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(FieldPillBox, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeThickness = 1.25
+        })
+
+        local FieldLabel = Instance.new("TextLabel")
+        FieldLabel.Size = UDim2.new(1, -12, 1, 0)
+        FieldLabel.Position = UDim2.new(0, 6, 0, 0)
+        FieldLabel.BackgroundTransparency = 1
+        FieldLabel.Text = "Đang chờ quét..."
+        FieldLabel.TextColor3 = Theme.TEXT_WHITE
+        FieldLabel.Font = Enum.Font.GothamSemibold
+        FieldLabel.TextSize = 11
+        FieldLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        FieldLabel.Parent = FieldPillBox
+        UI.FieldLabel = FieldLabel
+        addGlassTextShadow(FieldLabel, 0.2)
+
+        local SpeedLabel = Instance.new("TextLabel")
+        SpeedLabel.Size = UDim2.new(1, -24, 0, 20)
+        SpeedLabel.Position = UDim2.new(0, 12, 0, 80)
+        SpeedLabel.BackgroundTransparency = 1
+        SpeedLabel.Text = "Tốc độ Tween: " .. tostring(Config.TweenSpeed) .. " studs/s"
+        SpeedLabel.TextColor3 = Theme.TEXT_WHITE
+        SpeedLabel.Font = Enum.Font.GothamBold
+        SpeedLabel.TextSize = 12
+        SpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
+        SpeedLabel.Parent = LeftCard
+        addGlassTextShadow(SpeedLabel, 0.25)
+
+        local SliderBar = Instance.new("Frame")
+        SliderBar.Size = UDim2.new(1, -28, 0, 8)
+        SliderBar.Position = UDim2.new(0, 14, 0, 106)
+        SliderBar.BackgroundColor3 = Color3.fromRGB(36, 54, 78)
+        SliderBar.BackgroundTransparency = 0.35
+        SliderBar.BorderSizePixel = 0
+        SliderBar.Parent = LeftCard
+        Instance.new("UICorner", SliderBar).CornerRadius = UDim.new(1, 0)
+        local sbTrackStroke = Instance.new("UIStroke")
+        sbTrackStroke.Color = Theme.GLASS_RIM
+        sbTrackStroke.Thickness = 1.1
+        sbTrackStroke.Transparency = 0.45
+        sbTrackStroke.Parent = SliderBar
+
+        local SliderFill = Instance.new("Frame")
+        SliderFill.Size = UDim2.new(0.5, 0, 1, 0)
+        SliderFill.BackgroundColor3 = Theme.CRYSTAL_CYAN
+        SliderFill.BackgroundTransparency = 0.08
+        SliderFill.BorderSizePixel = 0
+        SliderFill.Parent = SliderBar
+        Instance.new("UICorner", SliderFill).CornerRadius = UDim.new(1, 0)
+
+        local SliderKnob = Instance.new("Frame")
+        SliderKnob.Size = UDim2.new(0, 16, 0, 18)
+        SliderKnob.Position = UDim2.new(0.5, -8, 0.5, -9)
+        SliderKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        SliderKnob.BackgroundTransparency = 0
+        SliderKnob.BorderSizePixel = 0
+        SliderKnob.Parent = SliderBar
+        Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
+        local skStroke = Instance.new("UIStroke")
+        skStroke.Color = Theme.CRYSTAL_CYAN
+        skStroke.Thickness = 1.5
+        skStroke.Parent = SliderKnob
+
+        local function setTweenSpeed(newSpeed, shouldSave)
+            Config.TweenSpeed = math.clamp(math.floor(newSpeed + 0.5), Const.MIN_SPEED, Const.MAX_SPEED)
+            local ratio = (Config.TweenSpeed - Const.MIN_SPEED) / (Const.MAX_SPEED - Const.MIN_SPEED)
+            SliderFill.Size = UDim2.new(ratio, 0, 1, 0)
+            SliderKnob.Position = UDim2.new(ratio, -8, 0.5, -9)
+            SpeedLabel.Text = "Tốc độ Tween: " .. tostring(Config.TweenSpeed) .. " studs/s"
+            if shouldSave then saveConfig() end
+        end
+        setTweenSpeed(Config.TweenSpeed, false)
+
+        local draggingSlider = false
+        local function updateSliderInput(inputX)
+            local rel = math.clamp((inputX - SliderBar.AbsolutePosition.X) / SliderBar.AbsoluteSize.X, 0, 1)
+            setTweenSpeed(Const.MIN_SPEED + (Const.MAX_SPEED - Const.MIN_SPEED) * rel, false)
+        end
+
+        SliderBar.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                draggingSlider = true
+                updateSliderInput(input.Position.X)
+            end
+        end)
+        S.UserInputService.InputChanged:Connect(function(input)
+            if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                updateSliderInput(input.Position.X)
+            end
+        end)
+        S.UserInputService.InputEnded:Connect(function(input)
+            if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+                draggingSlider = false
+                saveConfig()
+            end
+        end)
+
+        -- Hàng 1: Chờ server ổn định & Thời gian chờ API
+        createCompactStepper(LeftCard, UDim2.new(0, 12, 0, 126), UDim2.new(0.5, -15, 0, 46), "🗺️ Ổn định SV", Config.ServerStableDelay, Const.MIN_STABLE_DELAY, Const.MAX_STABLE_DELAY, function(v)
+            Config.ServerStableDelay = v
+            saveConfig()
+        end)
+
+        createCompactStepper(LeftCard, UDim2.new(0.5, 3, 0, 126), UDim2.new(0.5, -15, 0, 46), "🌐 Thời gian API", Config.ApiDelay, Const.MIN_API_DELAY, Const.MAX_API_DELAY, function(v)
+            Config.ApiDelay = v
+            saveConfig()
+        end)
+
+        -- Hàng 2: Chu kỳ quét radar & Thời gian chờ Hop
+        createCompactStepper(LeftCard, UDim2.new(0, 12, 0, 178), UDim2.new(0.5, -15, 0, 46), "⏱️ Chờ quét", Config.ScanDelay, Const.MIN_SCAN_DELAY, Const.MAX_SCAN_DELAY, function(v)
+            Config.ScanDelay = v
+            saveConfig()
+        end)
+
+        createCompactStepper(LeftCard, UDim2.new(0.5, 3, 0, 178), UDim2.new(0.5, -15, 0, 46), "⏳ Chờ Hop", Config.HopDelay, Const.MIN_HOP_DELAY, Const.MAX_HOP_DELAY, function(v)
+            Config.HopDelay = v
+            saveConfig()
+        end)
+
+        local isCombatCardOpen = true
+        local ActionCardOuter
+
+        local RightCard = createHoneyCard(
+            UI.MainPage,
+            "COMBAT & RADAR",
+            UDim2.new(0.5, 5, 0, 0),
+            UDim2.new(0.5, -5, 0, 198),
+            {
+                collapsible = true,
+                defaultOpen = true,
+                onToggleCollapse = function(opened)
+                    isCombatCardOpen = opened
+                    if ActionCardOuter then
+                        ActionCardOuter.Position = UDim2.new(0.5, 5, 0, (isCombatCardOpen and 198 or 38) + 8)
+                    end
+                end
+            }
+        )
+
+        createHoneyToggle(RightCard, 8, "Auto Kill Vicious", true, Config.AutoKill, function(state)
+            Config.AutoKill = state
+            saveConfig()
+            UI.updateRadar()
+        end)
+
+        local StatusBox = Instance.new("Frame")
+        StatusBox.Size = UDim2.new(1, -24, 0, 106)
+        StatusBox.Position = UDim2.new(0, 12, 0, 44)
+        StatusBox.BorderSizePixel = 0
+        StatusBox.Parent = RightCard
+        Instance.new("UICorner", StatusBox).CornerRadius = UDim.new(0, 10)
+        applyLiquidGlass(StatusBox, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.50,
+            strokeThickness = 1.25
+        })
+
+        local StatusLabel = Instance.new("TextLabel")
+        StatusLabel.Size = UDim2.new(1, -16, 1, -12)
+        StatusLabel.Position = UDim2.new(0, 8, 0, 6)
+        StatusLabel.BackgroundTransparency = 1
+        StatusLabel.Text = "Trạng thái: Đang chờ server ổn định..."
+        StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+        StatusLabel.Font = Enum.Font.GothamSemibold
+        StatusLabel.TextSize = 12
+        StatusLabel.TextWrapped = true
+        StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+        StatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+        StatusLabel.Parent = StatusBox
+        UI.StatusLabel = StatusLabel
+        addGlassTextShadow(StatusLabel, 0.2)
+
+        local ActionCard
+        ActionCard, ActionCardOuter = createHoneyCard(
+            UI.MainPage,
+            "⚡ HÀNH ĐỘNG NHANH",
+            UDim2.new(0.5, 5, 0, 206),
+            UDim2.new(0.5, -5, 0, 93),
+            { collapsible = true, defaultOpen = true }
+        )
+
+        local TweenBtn = createHoneyActionBtn(
+            ActionCard,
+            UDim2.new(0, 10, 0, 6),
+            UDim2.new(0.5, -14, 0, 40),
+            "▶ BAY TỚI\nVICIOUS",
+            Theme.BTN_GREEN,
+            Color3.fromRGB(24, 96, 58),
+            Theme.BTN_TEXT_LIGHT
+        )
+        UI.TweenBtn = TweenBtn
+
+        local ManualHopBtn = createHoneyActionBtn(
+            ActionCard,
+            UDim2.new(0.5, 4, 0, 6),
+            UDim2.new(0.5, -14, 0, 40),
+            "HOP\nSERVER",
+            Theme.BTN_ORANGE,
+            Color3.fromRGB(118, 76, 18),
+            Theme.BTN_TEXT_LIGHT
+        )
+        UI.ManualHopBtn = ManualHopBtn
+
+        TweenBtn.MouseButton1Click:Connect(function()
+            if State.isTweening then
+                stopTween()
+                TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+                return
+            end
+
+            local found, _, vPos = findVicious()
+            if found and vPos then
+                task.spawn(function()
+                    if Config.AutoClaimHive and not getPlayerHive() then
+                        UI.StatusLabel.Text = "Trạng thái: Claim Hive trước khi bay..."
+                        flyAndClaimHive(false)
+                    end
+                    local stillFound, _, latestPos = findVicious()
+                    if stillFound and latestPos then
+                        State.autoTweenedPos = latestPos
+                        TweenBtn.Text = "⏹ DỪNG\nBAY"
+                        tweenToPosition(latestPos, function()
+                            TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+                        end)
+                    end
+                end)
+            else
+                TweenBtn.Text = "❌ KHÔNG\nTHẤY!"
+                task.wait(1.5)
+                TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+            end
+        end)
+
+        ManualHopBtn.MouseButton1Click:Connect(function()
+            if State.isHopping then
+                State.cancelHop = true
+                ManualHopBtn.Text = "⏹ ĐANG\nHỦY..."
+                return
+            end
+            task.spawn(function()
+                UI.startServerHop(true)
+            end)
+        end)
+    end
+
+    -- ================= TAB 2: INFO =================
+    do
+        local InfoCard = createHoneyCard(
+            UI.InfoPage,
+            "👤 THÔNG TIN NGƯỜI CHƠI & HIVE",
+            UDim2.new(0, 0, 0, 0),
+            UDim2.new(1, 0, 1, 0),
+            { collapsible = true, defaultOpen = true }
+        )
+
+        local function createInfoTile(posUDim2, sizeUDim2, titleStr, valueColor)
+            local box = Instance.new("Frame")
+            box.Size = sizeUDim2
+            box.Position = posUDim2
+            box.BorderSizePixel = 0
+            box.Parent = InfoCard
+            Instance.new("UICorner", box).CornerRadius = UDim.new(0, 11)
+
+            applyLiquidGlass(box, {
+                color = Theme.GLASS_CARD,
+                transparency = 0.50,
+                strokeThickness = 1.25
+            })
+
+            local t = Instance.new("TextLabel")
+            t.Size = UDim2.new(1, -16, 0, 16)
+            t.Position = UDim2.new(0, 10, 0, 5)
+            t.BackgroundTransparency = 1
+            t.Text = titleStr
+            t.TextColor3 = Theme.TEXT_MUTED
+            t.Font = Enum.Font.GothamBold
+            t.TextSize = 10
+            t.TextXAlignment = Enum.TextXAlignment.Left
+            t.Parent = box
+            addGlassTextShadow(t, 0.25)
+
+            local v = Instance.new("TextLabel")
+            v.Size = UDim2.new(1, -16, 0, 24)
+            v.Position = UDim2.new(0, 10, 0, 23)
+            v.BackgroundTransparency = 1
+            v.Text = "Đang tải..."
+            v.TextColor3 = valueColor
+            v.Font = Enum.Font.GothamBlack
+            v.TextSize = 12
+            v.TextXAlignment = Enum.TextXAlignment.Left
+            v.TextTruncate = Enum.TextTruncate.AtEnd
+            v.Parent = box
+            addGlassTextShadow(v, 0.2)
+
+            return v
+        end
+
+        local InfoUserVal  = createInfoTile(UDim2.new(0, 12, 0, 6), UDim2.new(0.5, -18, 0, 52), "🖥️ Key Thiết Bị • Config Độc Lập", Color3.fromRGB(130, 250, 185))
+        local InfoBeesVal  = createInfoTile(UDim2.new(0.5, 6, 0, 6), UDim2.new(0.5, -18, 0, 52), "🐝 Số Ong Trong Hive", Theme.GOLD_BRIGHT)
+        local InfoLevelVal = createInfoTile(UDim2.new(0, 12, 0, 64), UDim2.new(0.5, -18, 0, 52), "⭐ Level Bee", Theme.CRYSTAL_CYAN)
+        local InfoMaskVal  = createInfoTile(UDim2.new(0.5, 6, 0, 64), UDim2.new(0.5, -18, 0, 52), "🎭 Mask Đang Trang Bị", Color3.fromRGB(255, 200, 130))
+        local InfoToolVal  = createInfoTile(UDim2.new(0, 12, 0, 122), UDim2.new(0.66, -16, 0, 52), "⚔️ Vũ Khí Đang Cầm (Kèm ID)", Theme.TEXT_WHITE)
+
+        local RefreshInfoBtn = createHoneyActionBtn(
+            InfoCard,
+            UDim2.new(0.66, 4, 0, 124),
+            UDim2.new(0.34, -16, 0, 46),
+            "🔄 LÀM MỚI\nTHÔNG TIN",
+            Theme.BTN_GREEN,
+            Color3.fromRGB(24, 96, 58),
+            Theme.BTN_TEXT_LIGHT
+        )
+        RefreshInfoBtn.TextSize = 11
+
+        -- Khung thông tin mua key vĩnh viễn & Link Discord Server
+        local InfoDiscordBox = Instance.new("Frame")
+        InfoDiscordBox.Name = "InfoDiscordBox"
+        InfoDiscordBox.Size = UDim2.new(1, -24, 0, 72)
+        InfoDiscordBox.Position = UDim2.new(0, 12, 0, 180)
+        InfoDiscordBox.BorderSizePixel = 0
+        InfoDiscordBox.Parent = InfoCard
+        Instance.new("UICorner", InfoDiscordBox).CornerRadius = UDim.new(0, 11)
+
+        applyLiquidGlass(InfoDiscordBox, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeColor = Theme.CRYSTAL_CYAN,
+            strokeThickness = 1.35
+        })
+
+        local BuyKeyNoticeLbl = Instance.new("TextLabel")
+        BuyKeyNoticeLbl.Size = UDim2.new(1, -126, 0, 22)
+        BuyKeyNoticeLbl.Position = UDim2.new(0, 10, 0, 8)
+        BuyKeyNoticeLbl.BackgroundTransparency = 1
+        BuyKeyNoticeLbl.Text = "💎 Mua key vĩnh viễn nhắn discord kietwolf"
+        BuyKeyNoticeLbl.TextColor3 = Theme.GOLD_BRIGHT
+        BuyKeyNoticeLbl.Font = Enum.Font.GothamBlack
+        BuyKeyNoticeLbl.TextSize = 12
+        BuyKeyNoticeLbl.TextXAlignment = Enum.TextXAlignment.Left
+        BuyKeyNoticeLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        BuyKeyNoticeLbl.Parent = InfoDiscordBox
+        addGlassTextShadow(BuyKeyNoticeLbl, 0.2)
+
+        local DiscordServerLbl = Instance.new("TextLabel")
+        DiscordServerLbl.Size = UDim2.new(1, -126, 0, 32)
+        DiscordServerLbl.Position = UDim2.new(0, 10, 0, 32)
+        DiscordServerLbl.BackgroundTransparency = 1
+        DiscordServerLbl.Text = "🔗 Link Discord Server: https://discord.gg/QPbNxb3vgt"
+        DiscordServerLbl.TextColor3 = Theme.CRYSTAL_CYAN
+        DiscordServerLbl.Font = Enum.Font.GothamBold
+        DiscordServerLbl.TextSize = 11
+        DiscordServerLbl.TextWrapped = true
+        DiscordServerLbl.TextXAlignment = Enum.TextXAlignment.Left
+        DiscordServerLbl.TextYAlignment = Enum.TextYAlignment.Top
+        DiscordServerLbl.Parent = InfoDiscordBox
+        addGlassTextShadow(DiscordServerLbl, 0.25)
+
+        local CopyDiscordBtn = createHoneyActionBtn(
+            InfoDiscordBox,
+            UDim2.new(1, -112, 0.5, -24),
+            UDim2.new(0, 102, 0, 44),
+            "📋 COPY\nDISCORD",
+            Theme.BTN_BLUE,
+            Color3.fromRGB(28, 68, 120),
+            Theme.BTN_TEXT_LIGHT
+        )
+        CopyDiscordBtn.TextSize = 11
+
+        CopyDiscordBtn.MouseButton1Click:Connect(function()
+            local inviteUrl = "https://discord.gg/QPbNxb3vgt"
+            if setclipboard then
+                setclipboard(inviteUrl)
+                CopyDiscordBtn.Text = "✅ ĐÃ COPY\nLINK!"
+            else
+                CopyDiscordBtn.Text = "⚠️ XEM\nF9 LOG"
+                print("[Maximus Hub] Discord kietwolf | Server:", inviteUrl)
+            end
+            task.delay(1.5, function()
+                if CopyDiscordBtn and CopyDiscordBtn.Parent then
+                    CopyDiscordBtn.Text = "📋 COPY\nDISCORD"
+                end
+            end)
+        end)
+
+        local function inspectHiveData()
+            local beeCount = 0
+            local totalSlots = 0
+            local levels = {}
+
+            local hive = getPlayerHive()
+            if hive then
+                local cells = hive:FindFirstChild("Cells")
+                if cells then
+                    for _, cell in ipairs(cells:GetChildren()) do
+                        totalSlots = totalSlots + 1
+                        local cellType = cell:FindFirstChild("CellType")
+                        local hasBee = false
+
+                        if cellType and cellType:IsA("StringValue") then
+                            if cellType.Value ~= "" and cellType.Value ~= "Empty" then
+                                hasBee = true
+                            end
+                        elseif cell:FindFirstChild("Bee") or cell:FindFirstChild("Level") or cell:FindFirstChild("Lvl") then
+                            hasBee = true
+                        end
+
+                        if hasBee then
+                            beeCount = beeCount + 1
+                            local lvlObj = cell:FindFirstChild("Level") or cell:FindFirstChild("Lvl")
+                            local lvlNum = lvlObj and tonumber(lvlObj.Value)
+                            if not lvlNum then
+                                for _, desc in ipairs(cell:GetDescendants()) do
+                                    if desc:IsA("TextLabel") and desc.Visible then
+                                        local parsed = tonumber(string.match(desc.Text, "^%s*(%d+)%s*$"))
+                                        if parsed and parsed >= 1 and parsed <= 30 then
+                                            lvlNum = parsed
+                                            break
+                                        end
+                                    end
+                                end
+                            end
+                            if lvlNum then
+                                table.insert(levels, lvlNum)
+                            end
+                        end
+                    end
+                end
+            end
+
+            if beeCount == 0 and type(State.cachedPlayerStats) == "table" and type(State.cachedPlayerStats.Honeycomb) == "table" then
+                for _, col in pairs(State.cachedPlayerStats.Honeycomb) do
+                    if type(col) == "table" then
+                        for _, slot in pairs(col) do
+                            if type(slot) == "table" then
+                                totalSlots = totalSlots + 1
+                                if slot.Type and slot.Type ~= "" and slot.Type ~= "Empty" then
+                                    beeCount = beeCount + 1
+                                    local l = tonumber(slot.Lvl or slot.Level)
+                                    if l and l >= 1 then
+                                        table.insert(levels, l)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            local beesText
+            if beeCount > 0 then
+                beesText = totalSlots > 0 and string.format("%d / %d Ong", beeCount, totalSlots) or string.format("%d Ong", beeCount)
+            elseif not hive then
+                beesText = "Chưa nhận Hive"
+            else
+                beesText = "0 Ong"
+            end
+
+            local levelText
+            if #levels > 0 then
+                local minL, maxL, sumL = math.huge, -math.huge, 0
+                for _, l in ipairs(levels) do
+                    if l < minL then minL = l end
+                    if l > maxL then maxL = l end
+                    sumL = sumL + l
+                end
+                local avgL = sumL / #levels
+                if minL == maxL then
+                    levelText = string.format("Lv. %d (Tất cả)", minL)
+                else
+                    levelText = string.format("Lv. %d - %d (TB: %.1f)", minL, maxL, avgL)
+                end
+            elseif not hive and beeCount == 0 then
+                levelText = "Chưa nhận Hive"
+            else
+                levelText = "Không rõ Level"
+            end
+
+            return beesText, levelText
+        end
+
+        local function inspectGearData()
+            local maskName = nil
+            local rawWeapon = nil
+
+            local char = LocalPlayer.Character
+            if char then
+                local heldTool = char:FindFirstChildOfClass("Tool")
+                if heldTool then
+                    rawWeapon = heldTool.Name
+                end
+
+                for _, child in ipairs(char:GetChildren()) do
+                    if child:IsA("Accessory") or child:IsA("Model") then
+                        local n = child.Name
+                        local lowerN = string.lower(n)
+
+                        if not maskName and (string.find(n, "Mask") or string.find(n, "Helmet") or string.find(n, "Propeller Hat") or string.find(n, "Beekeeper")) then
+                            maskName = n
+                        end
+
+                        if not rawWeapon then
+                            if WEAPON_BY_KEY[lowerN] then
+                                rawWeapon = n
+                            else
+                                for _, item in ipairs(BSS_WEAPONS) do
+                                    if string.find(lowerN, string.lower(item.key), 1, true) then
+                                        rawWeapon = item.name
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            if type(State.cachedPlayerStats) == "table" then
+                local st = State.cachedPlayerStats
+                local eq = st.EquippedAccessories
+
+                if not rawWeapon then
+                    if type(st.EquippedCollectors) == "table" then
+                        for k, v in pairs(st.EquippedCollectors) do
+                            if v == true or type(v) == "string" or type(v) == "number" then
+                                rawWeapon = (type(v) == "string" and v ~= "") and v or tostring(k)
+                                break
+                            end
+                        end
+                    elseif type(st.Collector) == "string" and st.Collector ~= "" then
+                        rawWeapon = st.Collector
+                    elseif type(st.Collector) == "number" then
+                        rawWeapon = tostring(st.Collector)
+                    elseif type(eq) == "table" and eq.Tool and tostring(eq.Tool) ~= "" then
+                        rawWeapon = tostring(eq.Tool)
+                    elseif st.Tool and tostring(st.Tool) ~= "" then
+                        rawWeapon = tostring(st.Tool)
+                    end
+                end
+
+                if type(eq) == "table" then
+                    if not maskName and type(eq.Hat) == "string" and eq.Hat ~= "" then
+                        maskName = eq.Hat
+                    end
+                end
+                if not maskName and type(st.Hat) == "string" and st.Hat ~= "" then
+                    maskName = st.Hat
+                end
+            end
+
+            if not rawWeapon then
+                local bp = LocalPlayer:FindFirstChild("Backpack")
+                local bpTool = bp and bp:FindFirstChildOfClass("Tool")
+                if bpTool then
+                    rawWeapon = bpTool.Name
+                end
+            end
+
+            local weaponDisplay = resolveWeaponDisplay(rawWeapon) or "Không cầm vũ khí"
+            return maskName or "Không có Mask", weaponDisplay
+        end
+
+        UI.refreshInfoUI = function()
+            InfoUserVal.Text = string.format("%s (ID: %d)", LocalPlayer.Name, LocalPlayer.UserId)
+            local beesText, levelText = inspectHiveData()
+            local maskText, toolText = inspectGearData()
+
+            InfoBeesVal.Text  = beesText
+            InfoLevelVal.Text = levelText
+            InfoMaskVal.Text  = maskText
+            InfoToolVal.Text  = toolText
+        end
+
+        RefreshInfoBtn.MouseButton1Click:Connect(function()
+            RefreshInfoBtn.Text = "⏳ ĐANG\nQUÉT..."
+            task.spawn(function()
+                syncGameCollectorIDs()
+                fetchPlayerStatsSafe()
+                UI.refreshInfoUI()
+                RefreshInfoBtn.Text = "✅ ĐÃ\nCẬP NHẬT!"
+                task.wait(1.1)
+                if RefreshInfoBtn and RefreshInfoBtn.Parent then
+                    RefreshInfoBtn.Text = "🔄 LÀM MỚI\nTHÔNG TIN"
+                end
+            end)
+        end)
+
+        UI.refreshInfoUI()
+    end
+
+    -- ================= TAB 3: STATS =================
+    do
+        local StatsCard = createHoneyCard(
+            UI.StatsPage,
+            "📊 THỐNG KÊ FARM RIÊNG (" .. LocalPlayer.Name .. ")",
+            UDim2.new(0, 0, 0, 0),
+            UDim2.new(1, 0, 1, 0),
+            { collapsible = true, defaultOpen = true }
+        )
+
+        local function createStatBox(parent, posUDim2, sizeUDim2, titleStr, valueColor, hasSubLabel)
+            local box = Instance.new("Frame")
+            box.Size = sizeUDim2
+            box.Position = posUDim2
+            box.BorderSizePixel = 0
+            box.Parent = parent
+            Instance.new("UICorner", box).CornerRadius = UDim.new(0, 11)
+            applyLiquidGlass(box, {
+                color = Theme.GLASS_CARD,
+                transparency = 0.50,
+                strokeThickness = 1.25
+            })
+
+            local t = Instance.new("TextLabel")
+            t.Size = UDim2.new(1, -12, 0, hasSubLabel and 16 or 18)
+            t.Position = UDim2.new(0, 8, 0, hasSubLabel and 5 or 8)
+            t.BackgroundTransparency = 1
+            t.Text = titleStr
+            t.TextColor3 = Theme.TEXT_MUTED
+            t.Font = Enum.Font.GothamBold
+            t.TextSize = 11
+            t.TextXAlignment = Enum.TextXAlignment.Left
+            t.Parent = box
+            addGlassTextShadow(t, 0.25)
+
+            local v = Instance.new("TextLabel")
+            v.Size = UDim2.new(1, -12, 0, hasSubLabel and 22 or 26)
+            v.Position = UDim2.new(0, 8, 0, hasSubLabel and 21 or 30)
+            v.BackgroundTransparency = 1
+            v.Text = "0"
+            v.TextColor3 = valueColor
+            v.Font = Enum.Font.GothamBlack
+            v.TextSize = hasSubLabel and 15 or 16
+            v.TextXAlignment = Enum.TextXAlignment.Left
+            v.Parent = box
+            addGlassTextShadow(v, 0.2)
+
+            local sub = nil
+            if hasSubLabel then
+                sub = Instance.new("TextLabel")
+                sub.Size = UDim2.new(1, -12, 0, 16)
+                sub.Position = UDim2.new(0, 8, 0, 43)
+                sub.BackgroundTransparency = 1
+                sub.Text = "Hiện có: Đang tải..."
+                sub.TextColor3 = Theme.CRYSTAL_CYAN
+                sub.Font = Enum.Font.GothamBold
+                sub.TextSize = 11
+                sub.TextXAlignment = Enum.TextXAlignment.Left
+                sub.TextTruncate = Enum.TextTruncate.AtEnd
+                sub.Parent = box
+                addGlassTextShadow(sub, 0.25)
+            end
+
+            return v, sub
+        end
+
+        local SessionStingersVal = createStatBox(StatsCard, UDim2.new(0, 12, 0, 10), UDim2.new(0.33, -12, 0, 64), "Session Stingers", Color3.fromRGB(130, 250, 185))
+        local TotalStingersVal, CurrentStingersVal = createStatBox(StatsCard, UDim2.new(0.33, 6, 0, 10), UDim2.new(0.33, -12, 0, 64), "Total Stingers", Theme.GOLD_BRIGHT, true)
+        local StingersHrVal = createStatBox(StatsCard, UDim2.new(0.66, 0, 0, 10), UDim2.new(0.34, -12, 0, 64), "⚡ Stingers / Giờ", Theme.CRYSTAL_CYAN)
+
+        local SessionKillsVal    = createStatBox(StatsCard, UDim2.new(0, 12, 0, 86), UDim2.new(0.25, -11, 0, 64), "Session Kills", Color3.fromRGB(255, 200, 130))
+        local AllTimeKillsVal    = createStatBox(StatsCard, UDim2.new(0.25, 5, 0, 86), UDim2.new(0.25, -9, 0, 64), "All Time Kills", Color3.fromRGB(255, 145, 155))
+        local SessionTimeVal     = createStatBox(StatsCard, UDim2.new(0.50, 2, 0, 86), UDim2.new(0.25, -9, 0, 64), "Session Time", Theme.TEXT_WHITE)
+        local TotalTimeVal       = createStatBox(StatsCard, UDim2.new(0.75, -1, 0, 86), UDim2.new(0.25, -11, 0, 64), "Total Time", Theme.TEXT_WHITE)
+
+        local StatsDivider = Instance.new("Frame")
+        StatsDivider.Size = UDim2.new(1, -24, 0, 1)
+        StatsDivider.Position = UDim2.new(0, 12, 0, 162)
+        StatsDivider.BackgroundColor3 = Theme.GLASS_RIM
+        StatsDivider.BackgroundTransparency = 0.52
+        StatsDivider.BorderSizePixel = 0
+        StatsDivider.Parent = StatsCard
+
+        local PauseSessionBtn, PauseSessionShadow = createHoneyActionBtn(
+            StatsCard,
+            UDim2.new(0, 12, 0, 174),
+            UDim2.new(0.5, -18, 0, 48),
+            Config.SessionPaused and "▶️ TIẾP TỤC SESSION" or "⏸️ TẠM DỪNG SESSION",
+            Config.SessionPaused and Theme.BTN_GREEN or Theme.BTN_ORANGE,
+            Config.SessionPaused and Color3.fromRGB(24, 96, 58) or Color3.fromRGB(118, 76, 18),
+            Theme.BTN_TEXT_LIGHT
+        )
+        PauseSessionBtn.TextSize = 12
+
+        local ResetSessionBtn = createHoneyActionBtn(
+            StatsCard,
+            UDim2.new(0.5, 6, 0, 174),
+            UDim2.new(0.5, -18, 0, 48),
+            "🔄 RESET SESSION",
+            Theme.BTN_RED,
+            Color3.fromRGB(112, 28, 36),
+            Theme.BTN_TEXT_LIGHT
+        )
+        ResetSessionBtn.TextSize = 12
+
+        local function updatePauseSessionUI()
+            if Config.SessionPaused then
+                PauseSessionBtn.Text = "▶️ TIẾP TỤC SESSION"
+                PauseSessionBtn.BackgroundColor3 = Theme.BTN_GREEN
+                PauseSessionShadow.BackgroundColor3 = Color3.fromRGB(24, 96, 58)
+            else
+                PauseSessionBtn.Text = "⏸️ TẠM DỪNG SESSION"
+                PauseSessionBtn.BackgroundColor3 = Theme.BTN_ORANGE
+                PauseSessionShadow.BackgroundColor3 = Color3.fromRGB(118, 76, 18)
+            end
+        end
+
+        UI.refreshStatsUI = function()
+            local hours = Stats.SessionTime / 3600
+            local stingersPerHour = hours > 0 and (Stats.SessionStingers / hours) or 0
+
+            SessionStingersVal.Text = tostring(Stats.SessionStingers)
+            TotalStingersVal.Text   = tostring(Stats.TotalStingers)
+            if CurrentStingersVal then
+                local bagCount = State.lastKnownStingers
+                CurrentStingersVal.Text = "Hiện có: " .. (bagCount ~= nil and tostring(bagCount) or "Đang tải...")
+            end
+            StingersHrVal.Text      = string.format("%.1f / h", stingersPerHour)
+            SessionKillsVal.Text    = tostring(Stats.SessionKills)
+            AllTimeKillsVal.Text    = tostring(Stats.AllTimeKills)
+            TotalTimeVal.Text       = formatTime(Stats.TotalTime)
+
+            if Config.SessionPaused then
+                SessionTimeVal.Text = formatTime(Stats.SessionTime) .. " ⏸"
+                SessionTimeVal.TextColor3 = Theme.GOLD_BRIGHT
+            else
+                SessionTimeVal.Text = formatTime(Stats.SessionTime)
+                SessionTimeVal.TextColor3 = Theme.TEXT_WHITE
+            end
+        end
+        updatePauseSessionUI()
+        UI.refreshStatsUI()
+
+        PauseSessionBtn.MouseButton1Click:Connect(function()
+            Config.SessionPaused = not Config.SessionPaused
+            saveConfig()
+            updatePauseSessionUI()
+            UI.refreshStatsUI()
+        end)
+
+        ResetSessionBtn.MouseButton1Click:Connect(function()
+            Stats.SessionStingers = 0
+            Stats.SessionKills = 0
+            Stats.SessionTime = 0
+            saveStats()
+            UI.refreshStatsUI()
+            ResetSessionBtn.Text = "✅ ĐÃ RESET SESSION!"
+            task.delay(1.2, function()
+                if ResetSessionBtn and ResetSessionBtn.Parent then
+                    ResetSessionBtn.Text = "🔄 RESET SESSION"
+                end
+            end)
+        end)
+    end
+
+    -- ================= TAB 4: WEBHOOK (DISCORD) =================
+    do
+        local WebhookCard = createHoneyCard(UI.WebhookPage, "🔔 CẤU HÌNH DISCORD WEBHOOK", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 1, 0))
+
+        createHoneyToggle(WebhookCard, 10, "Bật Gửi Thông Báo Về Discord", false, Config.WebhookEnabled, function(state)
+            Config.WebhookEnabled = state
+            saveConfig()
+        end)
+
+        local WebhookLabel = Instance.new("TextLabel")
+        WebhookLabel.Size = UDim2.new(1, -28, 0, 20)
+        WebhookLabel.Position = UDim2.new(0, 14, 0, 56)
+        WebhookLabel.BackgroundTransparency = 1
+        WebhookLabel.Text = "Đường dẫn Discord Webhook URL (" .. LocalPlayer.Name .. "):"
+        WebhookLabel.TextColor3 = Theme.TEXT_MUTED
+        WebhookLabel.Font = Enum.Font.GothamBold
+        WebhookLabel.TextSize = 12
+        WebhookLabel.TextXAlignment = Enum.TextXAlignment.Left
+        WebhookLabel.Parent = WebhookCard
+        addGlassTextShadow(WebhookLabel, 0.25)
+
+        local WebhookInput = Instance.new("TextBox")
+        WebhookInput.Size = UDim2.new(1, -28, 0, 38)
+        WebhookInput.Position = UDim2.new(0, 14, 0, 80)
+        WebhookInput.PlaceholderText = "Dán link https://discord.com/api/webhooks/... vào đây"
+        WebhookInput.PlaceholderColor3 = Color3.fromRGB(165, 192, 218)
+        WebhookInput.Text = Config.WebhookUrl or ""
+        WebhookInput.TextColor3 = Theme.TEXT_WHITE
+        WebhookInput.Font = Enum.Font.Gotham
+        WebhookInput.TextSize = 12
+        WebhookInput.ClearTextOnFocus = false
+        WebhookInput.TextTruncate = Enum.TextTruncate.AtEnd
+        WebhookInput.Parent = WebhookCard
+        Instance.new("UICorner", WebhookInput).CornerRadius = UDim.new(0, 10)
+        applyLiquidGlass(WebhookInput, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeThickness = 1.3
+        })
+
+        WebhookInput.FocusLost:Connect(function()
+            Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
+            WebhookInput.Text = Config.WebhookUrl
+            saveConfig()
+        end)
+
+        local WebhookTestBtn = createHoneyActionBtn(
+            WebhookCard,
+            UDim2.new(0, 14, 0, 142),
+            UDim2.new(0.5, -20, 0, 54),
+            "📨 GỬI TIN NHẮN TEST",
+            Theme.BTN_GREEN,
+            Color3.fromRGB(24, 96, 58),
+            Theme.BTN_TEXT_LIGHT
+        )
+
+        local WebhookReportBtn = createHoneyActionBtn(
+            WebhookCard,
+            UDim2.new(0.5, 6, 0, 142),
+            UDim2.new(0.5, -20, 0, 54),
+            "📊 GỬI BÁO CÁO STATS",
+            Theme.BTN_ORANGE,
+            Color3.fromRGB(118, 76, 18),
+            Theme.BTN_TEXT_LIGHT
+        )
+
+        WebhookTestBtn.MouseButton1Click:Connect(function()
+            Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
+            saveConfig()
+            WebhookTestBtn.Text = "⏳ ĐANG GỬI..."
+            task.spawn(function()
+                local ok = sendDiscordWebhook(
+                    "✅ Kết Nối Webhook Thành Công!",
+                    "Bot đã sẵn sàng gửi thông báo tìm thấy Vicious Bee, **Gifted Vicious Bee**, hạ gục và thống kê Stinger về Discord.",
+                    5793266,
+                    true
+                )
+                WebhookTestBtn.Text = ok and "✅ GỬI THÀNH CÔNG!" or "❌ LỖI WEBHOOK!"
+                task.wait(1.5)
+                if WebhookTestBtn and WebhookTestBtn.Parent then
+                    WebhookTestBtn.Text = "📨 GỬI TIN NHẮN TEST"
+                end
+            end)
+        end)
+
+        WebhookReportBtn.MouseButton1Click:Connect(function()
+            Config.WebhookUrl = string.gsub(WebhookInput.Text or "", "%s+", "")
+            saveConfig()
+            WebhookReportBtn.Text = "⏳ ĐANG GỬI..."
+            task.spawn(function()
+                local ok = sendDiscordWebhook(
+                    "📊 Báo Cáo Thống Kê Farm",
+                    "Báo cáo thủ công dữ liệu farm Vicious Bee & Stingers hiện tại:",
+                    3447003,
+                    true
+                )
+                WebhookReportBtn.Text = ok and "✅ ĐÃ GỬI STATS!" or "❌ LỖI WEBHOOK!"
+                task.wait(1.5)
+                if WebhookReportBtn and WebhookReportBtn.Parent then
+                    WebhookReportBtn.Text = "📊 GỬI BÁO CÁO STATS"
+                end
+            end)
+        end)
+    end
+
+    -- ================= TAB 5: MISC =================
+    do
+        local MiscCard = createHoneyCard(UI.MiscPage, "⚙️ CÀI ĐẶT BỔ SUNG & TIỆN ÍCH", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 1, 0))
+
+        createHoneyToggle(MiscCard, 4, "Auto Bay Vicious", false, Config.AutoTween, function(state)
+            Config.AutoTween = state
+            saveConfig()
+            if Config.AutoTween then
+                State.autoTweenedPos = nil
+                UI.updateRadar()
+            elseif State.isTweening then
+                stopTween()
+            end
+        end)
+
+        createHoneyToggle(MiscCard, 34, "Auto Claim Hive", true, Config.AutoClaimHive, function(state)
+            Config.AutoClaimHive = state
+            saveConfig()
+            if Config.AutoClaimHive and not getPlayerHive() and findVicious() then
+                task.spawn(function()
+                    flyAndClaimHive(false)
+                    UI.updateRadar()
+                end)
+            else
+                UI.updateRadar()
+            end
+        end)
+
+        local KeybindRow = Instance.new("Frame")
+        KeybindRow.Size = UDim2.new(1, -24, 0, 26)
+        KeybindRow.Position = UDim2.new(0, 12, 0, 64)
+        KeybindRow.BackgroundTransparency = 1
+        KeybindRow.Parent = MiscCard
+
+        local KeybindTitle = Instance.new("TextLabel")
+        KeybindTitle.Size = UDim2.new(1, -155, 1, 0)
+        KeybindTitle.BackgroundTransparency = 1
+        KeybindTitle.Text = "⌨️ Phím bật/tắt Menu:"
+        KeybindTitle.TextColor3 = Theme.TEXT_WHITE
+        KeybindTitle.Font = Enum.Font.GothamBold
+        KeybindTitle.TextSize = 13
+        KeybindTitle.TextXAlignment = Enum.TextXAlignment.Left
+        KeybindTitle.Parent = KeybindRow
+        addGlassTextShadow(KeybindTitle, 0.25)
+
+        local KeybindBtn = Instance.new("TextButton")
+        KeybindBtn.Size = UDim2.new(0, 148, 0, 24)
+        KeybindBtn.Position = UDim2.new(1, -148, 0.5, -12)
+        KeybindBtn.Text = "[ " .. Config.ToggleKey .. " ]"
+        KeybindBtn.TextColor3 = Theme.CRYSTAL_CYAN
+        KeybindBtn.Font = Enum.Font.GothamBlack
+        KeybindBtn.TextSize = 12
+        KeybindBtn.AutoButtonColor = false
+        KeybindBtn.Parent = KeybindRow
+        Instance.new("UICorner", KeybindBtn).CornerRadius = UDim.new(0, 9)
+
+        local kbStroke = applyLiquidGlass(KeybindBtn, {
+            color = Color3.fromRGB(40, 66, 98),
+            transparency = 0.22,
+            strokeColor = Theme.CRYSTAL_CYAN,
+            strokeThickness = 1.45
+        })
+        addGlassTextShadow(KeybindBtn, 0.15)
+
+        local isListeningKeybind = false
+        KeybindBtn.MouseButton1Click:Connect(function()
+            if isListeningKeybind then return end
+            isListeningKeybind = true
+            KeybindBtn.Text = "[ Nhấn phím... ]"
+            KeybindBtn.TextColor3 = Color3.fromRGB(130, 250, 185)
+            kbStroke.Color = Color3.fromRGB(130, 250, 185)
+        end)
+
+        local AvatarRow = Instance.new("Frame")
+        AvatarRow.Size = UDim2.new(1, -24, 0, 26)
+        AvatarRow.Position = UDim2.new(0, 12, 0, 94)
+        AvatarRow.BackgroundTransparency = 1
+        AvatarRow.Parent = MiscCard
+
+        local AvatarRowTitle = Instance.new("TextLabel")
+        AvatarRowTitle.Size = UDim2.new(1, -155, 1, 0)
+        AvatarRowTitle.BackgroundTransparency = 1
+        AvatarRowTitle.Text = "🖼️ ID Ảnh Avatar:"
+        AvatarRowTitle.TextColor3 = Theme.TEXT_WHITE
+        AvatarRowTitle.Font = Enum.Font.GothamBold
+        AvatarRowTitle.TextSize = 13
+        AvatarRowTitle.TextXAlignment = Enum.TextXAlignment.Left
+        AvatarRowTitle.Parent = AvatarRow
+        addGlassTextShadow(AvatarRowTitle, 0.25)
+
+        local AvatarIdInput = Instance.new("TextBox")
+        AvatarIdInput.Size = UDim2.new(0, 148, 0, 24)
+        AvatarIdInput.Position = UDim2.new(1, -148, 0.5, -12)
+        AvatarIdInput.PlaceholderText = "Mặc định: Ảnh nhúng sẵn"
+        AvatarIdInput.PlaceholderColor3 = Color3.fromRGB(165, 192, 218)
+        AvatarIdInput.Text = Config.ToggleImageId or ""
+        AvatarIdInput.TextColor3 = Theme.CRYSTAL_CYAN
+        AvatarIdInput.Font = Enum.Font.GothamBold
+        AvatarIdInput.TextSize = 11
+        AvatarIdInput.ClearTextOnFocus = false
+        AvatarIdInput.TextTruncate = Enum.TextTruncate.AtEnd
+        AvatarIdInput.Parent = AvatarRow
+        Instance.new("UICorner", AvatarIdInput).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(AvatarIdInput, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeThickness = 1.25
+        })
+
+        AvatarIdInput.FocusLost:Connect(function()
+            Config.ToggleImageId = string.gsub(AvatarIdInput.Text or "", "%s+", "")
+            AvatarIdInput.Text = Config.ToggleImageId
+            saveConfig()
+            UI.applyCircleImage()
+        end)
+
+        local KeyTimeRow = Instance.new("Frame")
+        KeyTimeRow.Size = UDim2.new(1, -24, 0, 26)
+        KeyTimeRow.Position = UDim2.new(0, 12, 0, 124)
+        KeyTimeRow.BackgroundTransparency = 1
+        KeyTimeRow.Parent = MiscCard
+
+        local KeyTimeTitle = Instance.new("TextLabel")
+        KeyTimeTitle.Size = UDim2.new(0, 125, 1, 0)
+        KeyTimeTitle.BackgroundTransparency = 1
+        KeyTimeTitle.Text = "⏳ Thời hạn Key:"
+        KeyTimeTitle.TextColor3 = Theme.TEXT_WHITE
+        KeyTimeTitle.Font = Enum.Font.GothamBold
+        KeyTimeTitle.TextSize = 13
+        KeyTimeTitle.TextXAlignment = Enum.TextXAlignment.Left
+        KeyTimeTitle.Parent = KeyTimeRow
+        addGlassTextShadow(KeyTimeTitle, 0.25)
+
+        local ExtendKeyBtn = Instance.new("TextButton")
+        ExtendKeyBtn.Name = "ExtendKeyBtn"
+        ExtendKeyBtn.Size = UDim2.new(0, 86, 0, 24)
+        ExtendKeyBtn.Position = UDim2.new(1, -238, 0.5, -12)
+        ExtendKeyBtn.Text = "➕ Extend"
+        ExtendKeyBtn.TextColor3 = Theme.BTN_TEXT_LIGHT
+        ExtendKeyBtn.Font = Enum.Font.GothamBlack
+        ExtendKeyBtn.TextSize = 11
+        ExtendKeyBtn.AutoButtonColor = false
+        ExtendKeyBtn.Parent = KeyTimeRow
+        Instance.new("UICorner", ExtendKeyBtn).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(ExtendKeyBtn, {
+            color = Theme.BTN_BLUE,
+            transparency = 0.14,
+            strokeColor = Color3.fromRGB(245, 252, 255),
+            strokeThickness = 1.4
+        })
+        addGlassTextShadow(ExtendKeyBtn, 0.12)
+
+        local RefreshKeyBtn = Instance.new("TextButton")
+        RefreshKeyBtn.Name = "RefreshKeyBtn"
+        RefreshKeyBtn.Size = UDim2.new(0, 26, 0, 24)
+        RefreshKeyBtn.Position = UDim2.new(1, -148, 0.5, -12)
+        RefreshKeyBtn.Text = "🔄"
+        RefreshKeyBtn.TextColor3 = Theme.BTN_TEXT_LIGHT
+        RefreshKeyBtn.Font = Enum.Font.GothamBlack
+        RefreshKeyBtn.TextSize = 12
+        RefreshKeyBtn.AutoButtonColor = false
+        RefreshKeyBtn.Parent = KeyTimeRow
+        Instance.new("UICorner", RefreshKeyBtn).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(RefreshKeyBtn, {
+            color = Theme.BTN_GREEN,
+            transparency = 0.14,
+            strokeColor = Color3.fromRGB(245, 252, 255),
+            strokeThickness = 1.4
+        })
+        addGlassTextShadow(RefreshKeyBtn, 0.12)
+
+        local KeyTimeBox = Instance.new("Frame")
+        KeyTimeBox.Size = UDim2.new(0, 118, 0, 24)
+        KeyTimeBox.Position = UDim2.new(1, -118, 0.5, -12)
+        KeyTimeBox.BorderSizePixel = 0
+        KeyTimeBox.Parent = KeyTimeRow
+        Instance.new("UICorner", KeyTimeBox).CornerRadius = UDim.new(0, 9)
+        applyLiquidGlass(KeyTimeBox, {
+            color = Theme.GLASS_CARD,
+            transparency = 0.48,
+            strokeThickness = 1.25
+        })
+
+        local MiscKeyTimeLabel = Instance.new("TextLabel")
+        MiscKeyTimeLabel.Size = UDim2.new(1, -8, 1, 0)
+        MiscKeyTimeLabel.Position = UDim2.new(0, 4, 0, 0)
+        MiscKeyTimeLabel.BackgroundTransparency = 1
+        MiscKeyTimeLabel.Text = "Đang tải..."
+        MiscKeyTimeLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+        MiscKeyTimeLabel.Font = Enum.Font.GothamBlack
+        MiscKeyTimeLabel.TextSize = 11
+        MiscKeyTimeLabel.Parent = KeyTimeBox
+        addGlassTextShadow(MiscKeyTimeLabel, 0.2)
+
+        UI.updateKeyTimerUI = function()
+            local tierTag = isPremium and " • VIP" or ""
+            if keyInfo.expireUnix then
+                local rem = keyInfo.expireUnix - os.time()
+                if rem <= 0 then
+                    UI.TopKeyTimeLabel.Text = "🔑 Hết hạn!"
+                    MiscKeyTimeLabel.Text = "Đã hết hạn!"
+                    UI.TopKeyTimeLabel.TextColor3 = Color3.fromRGB(255, 115, 115)
+                    MiscKeyTimeLabel.TextColor3 = Color3.fromRGB(255, 115, 115)
+                    KeyAuth.clearDeviceSavedKey()
+                    UI.shutdownHub()
+                    if ShowKeyUI then
+                        ShowKeyUI("Key của thiết bị này đã hết hạn! Hãy lấy Key mới.")
+                    end
+                    return false
+                end
+
+                local formatted = formatKeyRemaining(rem)
+                UI.TopKeyTimeLabel.Text = "🔑 " .. formatted
+                MiscKeyTimeLabel.Text = formatted .. tierTag
+
+                if rem <= 600 then
+                    UI.TopKeyTimeLabel.TextColor3 = Color3.fromRGB(255, 145, 115)
+                    MiscKeyTimeLabel.TextColor3 = Color3.fromRGB(255, 145, 115)
+                else
+                    UI.TopKeyTimeLabel.TextColor3 = Theme.CRYSTAL_CYAN
+                    MiscKeyTimeLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+                end
+            elseif keyInfo.rawText then
+                UI.TopKeyTimeLabel.Text = "🔑 " .. keyInfo.rawText
+                MiscKeyTimeLabel.Text = keyInfo.rawText .. tierTag
+            else
+                UI.TopKeyTimeLabel.Text = "🔑 Vĩnh viễn"
+                MiscKeyTimeLabel.Text = "Vĩnh viễn" .. tierTag
+                UI.TopKeyTimeLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+                MiscKeyTimeLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+            end
+            return true
+        end
+        UI.updateKeyTimerUI()
+
+        ExtendKeyBtn.MouseButton1Click:Connect(function()
+            local okUrl, url = pcall(function()
+                if type(PUSL.extendKeyUrl) == "function" then
+                    return PUSL.extendKeyUrl()
+                end
+                return PUSL.getKeyUrl()
+            end)
+
+            if okUrl and type(url) == "string" and url ~= "" then
+                if setclipboard then
+                    setclipboard(url)
+                    ExtendKeyBtn.Text = "📋 Đã Copy!"
+                    UI.StatusLabel.Text = "Trạng thái: Đã copy link gia hạn! Vượt link xong hãy bấm 🔄."
+                    UI.StatusLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+                else
+                    ExtendKeyBtn.Text = "⚠️ Xem F9"
+                    print("[Maximus Hub] Link gia hạn Key:", url)
+                end
+            else
+                ExtendKeyBtn.Text = "❌ Lỗi Link!"
+            end
+
+            task.delay(1.8, function()
+                if ExtendKeyBtn and ExtendKeyBtn.Parent then
+                    ExtendKeyBtn.Text = "➕ Extend"
+                end
+            end)
+        end)
+
+        local isRefreshingKey = false
+        RefreshKeyBtn.MouseButton1Click:Connect(function()
+            if isRefreshingKey then return end
+            isRefreshingKey = true
+            RefreshKeyBtn.Text = "⏳"
+            MiscKeyTimeLabel.Text = "Đang check..."
+
+            task.spawn(function()
+                local keyToCheck = (activeKey and activeKey ~= "") and activeKey or KeyAuth.loadSavedDeviceKey()
+                local valid, newPrem, newInfo = KeyAuth.validateKeyForDevice(keyToCheck)
+                if valid and newInfo then
+                    isPremium = newPrem
+                    keyInfo = newInfo
+                    UI.TopUserLabel.Text = "TKiet Maximus"
+                    UI.TopUserLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+                    UI.updateKeyTimerUI()
+                    if UI.refreshInfoUI then UI.refreshInfoUI() end
+                    RefreshKeyBtn.Text = "✅"
+                else
+                    MiscKeyTimeLabel.Text = "Lỗi cập nhật!"
+                    RefreshKeyBtn.Text = "❌"
+                end
+
+                task.wait(1.2)
+                if RefreshKeyBtn and RefreshKeyBtn.Parent then
+                    RefreshKeyBtn.Text = "🔄"
+                end
+                isRefreshingKey = false
+            end)
+        end)
+
+        S.UserInputService.InputBegan:Connect(function(input, gameProcessed)
+            if not UI.ScreenGui or not UI.ScreenGui.Parent then return end
+
+            if isListeningKeybind and input.UserInputType == Enum.UserInputType.Keyboard then
+                if input.KeyCode ~= Enum.KeyCode.Unknown then
+                    if input.KeyCode ~= Enum.KeyCode.Escape then
+                        Config.ToggleKey = input.KeyCode.Name
+                        saveConfig()
+                    end
+                    isListeningKeybind = false
+                    KeybindBtn.Text = "[ " .. Config.ToggleKey .. " ]"
+                    KeybindBtn.TextColor3 = Theme.CRYSTAL_CYAN
+                    kbStroke.Color = Theme.CRYSTAL_CYAN
+                end
+                return
+            end
+
+            if not gameProcessed and input.UserInputType == Enum.UserInputType.Keyboard then
+                local targetKey = Enum.KeyCode[Config.ToggleKey] or Enum.KeyCode.RightControl
+                if input.KeyCode == targetKey then
+                    UI.toggleMenuVisibility()
+                end
+            end
+        end)
+
+        local ClaimNowBtn = createHoneyActionBtn(
+            MiscCard,
+            UDim2.new(0, 14, 0, 156),
+            UDim2.new(0.5, -20, 0, 34),
+            "🏠 BAY CLAIM HIVE\nNGAY LẬP TỨC",
+            Theme.BTN_GREEN,
+            Color3.fromRGB(24, 96, 58),
+            Theme.BTN_TEXT_LIGHT
+        )
+
+        local ClearCacheBtn = createHoneyActionBtn(
+            MiscCard,
+            UDim2.new(0.5, 6, 0, 156),
+            UDim2.new(0.5, -20, 0, 34),
+            "🧹 XÓA CACHE\nSERVER ĐÃ HOP",
+            Theme.BTN_ORANGE,
+            Color3.fromRGB(118, 76, 18),
+            Theme.BTN_TEXT_LIGHT
+        )
+
+        local LogoutKeyBtn = createHoneyActionBtn(
+            MiscCard,
+            UDim2.new(0, 14, 0, 198),
+            UDim2.new(0.5, -20, 0, 34),
+            "🔑 LOG OUT KEY\n(ĐỔI KEY KHÁC)",
+            Theme.BTN_BLUE,
+            Color3.fromRGB(28, 68, 120),
+            Theme.BTN_TEXT_LIGHT
+        )
+
+        local CloseMenuBtn = createHoneyActionBtn(
+            MiscCard,
+            UDim2.new(0.5, 6, 0, 198),
+            UDim2.new(0.5, -20, 0, 34),
+            "❌ TẮT SCRIPT\n& ĐÓNG MENU",
+            Theme.BTN_RED,
+            Color3.fromRGB(112, 28, 36),
+            Theme.BTN_TEXT_LIGHT
+        )
+
+        ClaimNowBtn.MouseButton1Click:Connect(function()
+            UI.selectTab("MAIN")
+            task.spawn(function()
+                UI.StatusLabel.Text = "Trạng thái: Đang bay ra Claim Hive..."
+                flyAndClaimHive(true)
+                UI.updateRadar()
+                if UI.refreshInfoUI then UI.refreshInfoUI() end
+            end)
+        end)
+
+        ClearCacheBtn.MouseButton1Click:Connect(function()
+            saveVisitedServersMap({})
+            ClearCacheBtn.Text = "✅ ĐÃ XÓA SẠCH\nCACHE SERVER!"
+            task.wait(1.4)
+            if ClearCacheBtn and ClearCacheBtn.Parent then
+                ClearCacheBtn.Text = "🧹 XÓA CACHE\nSERVER ĐÃ HOP"
+            end
+        end)
+
+        LogoutKeyBtn.MouseButton1Click:Connect(function()
+            KeyAuth.clearDeviceSavedKey()
+            UI.shutdownHub()
+            if ShowKeyUI then
+                ShowKeyUI("Đã đăng xuất Key thiết bị! Hãy nhập Key mới.")
+            end
+        end)
+
+        CloseMenuBtn.MouseButton1Click:Connect(UI.shutdownHub)
+    end
+
+    UI.selectTab("MAIN")
+
+    -- ================= LOGIC HOP SERVER CHỐNG KẸT & TỰ PHỤC HỒI KHI TELE FAIL =================
+    S.TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
+        if player ~= LocalPlayer then return end
+        State.teleportFailed = true
+        State.teleportFailResult = teleportResult
+        State.teleportFailReason = tostring(errorMessage or (teleportResult and teleportResult.Name) or "Unknown")
+    end)
+
+    LocalPlayer.OnTeleport:Connect(function(teleportState)
+        if teleportState == Enum.TeleportState.Failed then
+            State.teleportFailed = true
+            if State.teleportFailReason == "" then
+                State.teleportFailReason = "TeleportState.Failed"
+            end
+        end
+    end)
+
+    local function shuffleList(list)
+        for i = #list, 2, -1 do
+            local j = math.random(1, i)
+            list[i], list[j] = list[j], list[i]
+        end
+    end
+
+    UI.startServerHop = function(isManual)
+        -- Giải phóng khóa nếu lần hop trước bị treo quá 25s
+        if State.isHopping and (tick() - (State.hopLastActivity or 0) > 25) then
+            State.isHopping = false
+        end
+
+        if State.isHopping then return end
+        if not isManual and not Config.AutoHop then return end
+
+        State.isHopping = true
+        State.cancelHop = false
+        State.hopLastActivity = tick()
+        State.isReadyToAttack = false
+        State.wasFightingMonster = false
+        stopTween()
+        saveStats()
+
+        xpcall(function()
+            if not isManual then
+                for sec = Config.HopDelay, 1, -1 do
+                    State.hopLastActivity = tick()
+                    if not Config.AutoHop or State.cancelHop or not UI.ScreenGui or not UI.ScreenGui.Parent then
+                        UI.StatusLabel.Text = "Trạng thái: Đã dừng Auto Hop"
+                        UI.StatusLabel.TextColor3 = Color3.fromRGB(255, 145, 140)
+                        return
+                    end
+                    -- Nếu Vicious Bee vừa spawn trong lúc đếm ngược -> hủy hop để đánh ngay!
+                    if findVicious() then
+                        UI.StatusLabel.Text = "Trạng thái: Phát hiện Vicious -> Hủy Hop!"
+                        UI.StatusLabel.TextColor3 = Color3.fromRGB(125, 255, 175)
+                        return
+                    end
+                    UI.StatusLabel.Text = string.format("Trạng thái: Hop server sau %ds...", sec)
+                    UI.StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+                    task.wait(1)
+                end
+            end
+
+            -- Đánh dấu server hiện tại 20 phút để không quay lại ngay
+            saveVisitedServer(game.JobId, 1200)
+            local visited = getVisitedServers()
+            local cursor = ""
+            local emptyPageStreak = 0
+            local manualCycles = 0
+
+            while (isManual or Config.AutoHop) and not State.cancelHop and UI.ScreenGui and UI.ScreenGui.Parent do
+                State.hopLastActivity = tick()
+
+                -- Nếu đang săn Vicious (Vicious vừa spawn giữa lúc thử hop) -> dừng hop ngay
+                if findVicious() then
+                    UI.StatusLabel.Text = "Trạng thái: Thấy Vicious -> Dừng Hop!"
+                    UI.StatusLabel.TextColor3 = Color3.fromRGB(125, 255, 175)
+                    return
+                end
+
+                UI.StatusLabel.Text = "Trạng thái: Đang lấy danh sách server..."
+                UI.StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+                if isManual then
+                    UI.ManualHopBtn.Text = "⏳ ĐANG\nTÌM..."
+                end
+
+                local sortOrder = State.hopSortAsc and "Asc" or "Desc"
+                local url = string.format(
+                    "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
+                    PlaceId,
+                    sortOrder,
+                    cursor ~= "" and ("&cursor=" .. cursor) or ""
+                )
+
+                local reqFunc = (syn and syn.request) or (http and http.request) or http_request or request
+                local body
+                if reqFunc then
+                    local ok, res = pcall(function()
+                        return reqFunc({ Url = url, Method = "GET" })
+                    end)
+                    body = ok and res and res.Body
+                else
+                    local ok, res = pcall(function() return game:HttpGet(url) end)
+                    if ok then body = res end
+                end
+
+                State.hopLastActivity = tick()
+
+                if body then
+                    local ok, data = pcall(function() return S.HttpService:JSONDecode(body) end)
+                    if ok and data and type(data.data) == "table" then
+                        local now = os.time()
+                        local candidates = {}
+
+                        for _, server in ipairs(data.data) do
+                            local playing = tonumber(server.playing)
+                            local maxPlayers = tonumber(server.maxPlayers)
+                            local exp = visited[server.id]
+                            if exp and exp <= now then
+                                visited[server.id] = nil
+                                exp = nil
+                            end
+
+                            if server.id
+                                and server.id ~= game.JobId
+                                and not exp
+                                and playing
+                                and maxPlayers
+                                and playing >= 1
+                                and playing <= (maxPlayers - 2) then
+                                table.insert(candidates, server)
+                            end
+                        end
+
+                        if #candidates > 0 then
+                            emptyPageStreak = 0
+                            shuffleList(candidates)
+
+                            for _, server in ipairs(candidates) do
+                                State.hopLastActivity = tick()
+
+                                if (not isManual and not Config.AutoHop) or State.cancelHop or not UI.ScreenGui or not UI.ScreenGui.Parent then
+                                    UI.StatusLabel.Text = "Trạng thái: Đã dừng Auto Hop"
+                                    return
+                                end
+
+                                if findVicious() then
+                                    UI.StatusLabel.Text = "Trạng thái: Thấy Vicious -> Dừng Hop!"
+                                    UI.StatusLabel.TextColor3 = Color3.fromRGB(125, 255, 175)
+                                    return
+                                end
+
+                                -- Khóa tạm 3 phút (180s) cho server chuẩn bị vào; nếu tele fail sẽ tự mở lại nhanh
+                                visited[server.id] = os.time() + 180
+                                saveVisitedServer(server.id, 180)
+                                saveStats()
+
+                                State.teleportFailed = false
+                                State.teleportFailResult = nil
+                                State.teleportFailReason = ""
+
+                                UI.StatusLabel.Text = string.format("Trạng thái: Đang vào server (%d/%d)...", server.playing, server.maxPlayers)
+                                UI.StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+                                if isManual then
+                                    UI.ManualHopBtn.Text = "⏳ ĐANG\nCHUYỂN..."
+                                end
+
+                                local tpOk, tpErr = pcall(function()
+                                    S.TeleportService:TeleportToPlaceInstance(PlaceId, server.id, LocalPlayer)
+                                end)
+
+                                if not tpOk then
+                                    State.teleportFailed = true
+                                    State.teleportFailReason = tostring(tpErr or "InvokeError")
+                                end
+
+                                local waitEnd = tick() + math.max(Config.HopDelay, 5)
+                                while tick() < waitEnd do
+                                    State.hopLastActivity = tick()
+
+                                    if State.teleportFailed then
+                                        local resEnum = State.teleportFailResult
+                                        local cooldownSec = 2.5
+
+                                        if resEnum == Enum.TeleportResult.Flooded or resEnum == Enum.TeleportResult.IsTeleporting then
+                                            cooldownSec = math.max(Config.HopDelay, 6)
+                                            UI.StatusLabel.Text = string.format("Trạng thái: Tele bị giới hạn, chờ %ds...", cooldownSec)
+                                        elseif resEnum == Enum.TeleportResult.GameFull then
+                                            cooldownSec = 1.5
+                                            UI.StatusLabel.Text = "Trạng thái: Server đầy, chuyển server khác..."
+                                        else
+                                            cooldownSec = 2.5
+                                            UI.StatusLabel.Text = "Trạng thái: Tele lỗi, đổi server khác..."
+                                        end
+                                        UI.StatusLabel.TextColor3 = Color3.fromRGB(255, 170, 115)
+
+                                        local cdEnd = tick() + cooldownSec
+                                        while tick() < cdEnd do
+                                            State.hopLastActivity = tick()
+                                            if (not isManual and not Config.AutoHop) or State.cancelHop or findVicious() then
+                                                break
+                                            end
+                                            task.wait(0.25)
+                                        end
+                                        break
+                                    end
+
+                                    if (not isManual and not Config.AutoHop) or State.cancelHop then
+                                        UI.StatusLabel.Text = "Trạng thái: Đã dừng Auto Hop"
+                                        return
+                                    end
+
+                                    if findVicious() then
+                                        UI.StatusLabel.Text = "Trạng thái: Thấy Vicious -> Dừng Hop!"
+                                        return
+                                    end
+
+                                    task.wait(0.25)
+                                end
+                            end
+                        else
+                            emptyPageStreak = emptyPageStreak + 1
+                            -- Nếu 2 trang liên tiếp đều không còn server trống -> xả tạm cache visited & đảo chiều sortOrder
+                            if emptyPageStreak >= 2 then
+                                emptyPageStreak = 0
+                                State.hopSortAsc = not State.hopSortAsc
+                                visited = { [game.JobId] = os.time() + 1200 }
+                                saveVisitedServersMap(visited)
+                                UI.StatusLabel.Text = "Trạng thái: Làm mới danh sách server..."
+                                UI.StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+                            end
+                        end
+
+                        if data.nextPageCursor and data.nextPageCursor ~= "" then
+                            cursor = data.nextPageCursor
+                            local pageWait = math.max(1, math.floor(Config.ApiDelay / 2))
+                            UI.StatusLabel.Text = string.format("Trạng thái: Chuyển trang API (%ds)...", pageWait)
+                            task.wait(pageWait)
+                        else
+                            cursor = ""
+                            State.hopSortAsc = not State.hopSortAsc
+                            if isManual and not Config.AutoHop then
+                                manualCycles = manualCycles + 1
+                                if manualCycles >= 2 then
+                                    UI.StatusLabel.Text = "Trạng thái: Chưa tìm được server trống, thử lại!"
+                                    UI.StatusLabel.TextColor3 = Color3.fromRGB(255, 150, 145)
+                                    return
+                                end
+                            end
+                            UI.StatusLabel.Text = string.format("Trạng thái: Hết trang API, chờ %ds...", Config.ApiDelay)
+                            task.wait(Config.ApiDelay)
+                        end
+                    else
+                        UI.StatusLabel.Text = string.format("Trạng thái: Giới hạn API, chờ %ds...", Config.ApiDelay)
+                        task.wait(Config.ApiDelay)
+                    end
+                else
+                    UI.StatusLabel.Text = string.format("Trạng thái: Lỗi mạng/API, thử lại sau %ds...", Config.ApiDelay)
+                    task.wait(Config.ApiDelay)
+                end
+
+                task.wait(0.4)
+            end
+        end, function(err)
+            warn("[Maximus Hub] Lỗi luồng Hop:", err)
+        end)
+
+        -- Luôn giải phóng khóa State.isHopping để luồng săn Vicious không bao giờ bị treo
+        State.isHopping = false
+        State.cancelHop = false
+        if UI.ManualHopBtn and UI.ManualHopBtn.Parent then
+            UI.ManualHopBtn.Text = "HOP\nSERVER"
+        end
+    end
+
+    UI.updateRadar = function()
+        if State.isClaimingHive then
+            UI.StatusLabel.Text = "Trạng thái: Đang bay ra Claim Hive..."
+            UI.StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+            return findVicious()
+        end
+
+        local found, vType, vPos, isGifted = findVicious()
+        if found and vPos then
+            local field = getFieldName(vPos)
+            if isGifted then
+                State.isCurrentViciousGifted = true
+                UI.FieldLabel.Text = "🌟 " .. field .. " (GIFTED)"
+                UI.FieldLabel.TextColor3 = Theme.GIFTED_CYAN
+            else
+                UI.FieldLabel.Text = field
+                UI.FieldLabel.TextColor3 = Theme.TEXT_WHITE
+            end
+
+            if isGifted and not State.reportedGiftedVicious then
+                State.reportedGiftedVicious = true
+                State.reportedCurrentVicious = true
+
+                UI.showAlertBanner(
+                    "🌟 PHÁT HIỆN GIFTED VICIOUS BEE!",
+                    "Field: " .. field .. " • Thưởng Stinger x2+!",
+                    Theme.GIFTED_CYAN
+                )
+
+                task.spawn(function()
+                    sendDiscordWebhook(
+                        "🌟 PHÁT HIỆN GIFTED VICIOUS BEE!",
+                        string.format("Loại: **🌟 Gifted Vicious Bee** (Tỉ lệ hiếm)\nVị trí Field: **%s**\nTrạng thái: `%s`", field, vType == "Thorn" and "Gai Chờ" or "Đã Thức Tỉnh"),
+                        65535,
+                        false
+                    )
+                end)
+            elseif not State.reportedCurrentVicious then
+                State.reportedCurrentVicious = true
+                task.spawn(function()
+                    sendDiscordWebhook(
+                        "🐝 Phát Hiện Vicious Bee!",
+                        string.format("Vị trí Field: **%s**\nTrạng thái: `%s`", field, vType == "Thorn" and "Gai Chờ" or "Đã Thức Tỉnh"),
+                        16766720,
+                        false
+                    )
+                end)
+            end
+
+            if vType == "Monster" then
+                State.wasFightingMonster = true
+            end
+
+            if Config.AutoClaimHive and not getPlayerHive() then
+                State.isReadyToAttack = false
+                UI.StatusLabel.Text = isGifted
+                    and "🌟 GIFTED VICIOUS! Đang chờ Claim Hive..."
+                    or "Trạng thái: Đang chờ Claim Hive..."
+                UI.StatusLabel.TextColor3 = isGifted and Theme.GIFTED_CYAN or Theme.CRYSTAL_CYAN
+                return true, vPos
+            end
+
+            State.isReadyToAttack = true
+            if isGifted then
+                UI.StatusLabel.Text = Config.AutoKill
+                    and "🌟 GIFTED VICIOUS BEE! Đang tiêu diệt..."
+                    or "🌟 ĐÃ THẤY GIFTED VICIOUS BEE!"
+                UI.StatusLabel.TextColor3 = Theme.GIFTED_CYAN
+            else
+                if Config.AutoKill then
+                    UI.StatusLabel.Text = vType == "Thorn" and "Trạng thái: Bay lên đánh thức gai..." or "Trạng thái: Đang đánh Vicious Bee!"
+                else
+                    UI.StatusLabel.Text = vType == "Thorn" and "Trạng thái: Thấy Gai Vicious!" or "Trạng thái: ĐÃ THẤY VICIOUS!"
+                end
+                UI.StatusLabel.TextColor3 = Color3.fromRGB(125, 255, 175)
+            end
+
+            if Config.AutoTween and not Config.AutoKill and not State.isTweening then
+                if not State.autoTweenedPos or (vPos - State.autoTweenedPos).Magnitude > 65 then
+                    State.autoTweenedPos = vPos
+                    UI.TweenBtn.Text = "⏹ DỪNG\nBAY"
+                    tweenToPosition(vPos, function()
+                        UI.TweenBtn.Text = "▶ BAY TỚI\nVICIOUS"
+                    end)
+                end
+            end
+
+            return true, vPos
+        else
+            if State.wasFightingMonster and not State.isHopping then
+                local wasGiftedKill = State.isCurrentViciousGifted
+                State.wasFightingMonster = false
+                if not Config.SessionPaused then
+                    Stats.SessionKills = Stats.SessionKills + 1
+                end
+                Stats.AllTimeKills = Stats.AllTimeKills + 1
+                saveStats()
+                if UI.refreshStatsUI then UI.refreshStatsUI() end
+
+                task.spawn(function()
+                    task.wait(1.5)
+                    checkStingerGain()
+                    sendDiscordWebhook(
+                        wasGiftedKill and "🌟⚔️ Đã Hạ Gục Gifted Vicious Bee!" or "⚔️ Đã Hạ Gục Vicious Bee!",
+                        wasGiftedKill
+                            and "Hoàn tất tiêu diệt **Gifted Vicious Bee** và thu thập phần thưởng đặc biệt."
+                            or "Hoàn tất tiêu diệt Vicious Bee và thu thập phần thưởng.",
+                        wasGiftedKill and 65535 or 15158332,
+                        false
+                    )
+                end)
+            end
+
+            State.reportedCurrentVicious = false
+            State.reportedGiftedVicious = false
+            State.isCurrentViciousGifted = false
+            State.autoTweenedPos = nil
+            State.isReadyToAttack = false
+            if not State.isHopping then
+                UI.StatusLabel.Text = Config.AutoHop and "Trạng thái: Không có - Chuẩn bị Hop" or "Trạng thái: Không có Vicious Bee"
+                UI.StatusLabel.TextColor3 = Color3.fromRGB(255, 150, 145)
+            end
+            UI.FieldLabel.Text = "Không có"
+            UI.FieldLabel.TextColor3 = Theme.TEXT_WHITE
+            return false, nil
+        end
+    end
+
+    -- ================= BỘ ĐẾM THỜI GIAN FARM, THỜI HẠN KEY, THÔNG TIN HIVE & STINGER =================
+    task.spawn(function()
+        local saveCounter = 0
+        while task.wait(1) do
+            if not UI.ScreenGui or not UI.ScreenGui.Parent then break end
+            if not UI.updateKeyTimerUI() then break end
+
+            if not Config.SessionPaused then
+                Stats.SessionTime = Stats.SessionTime + 1
+            end
+            Stats.TotalTime = Stats.TotalTime + 1
+            saveCounter = saveCounter + 1
+
+            if saveCounter >= 3 then
+                saveCounter = 0
+                checkStingerGain()
+                if UI.refreshInfoUI then UI.refreshInfoUI() end
+                saveStats()
+            end
+            if UI.refreshStatsUI then UI.refreshStatsUI() end
+        end
+    end)
+
+    -- ================= LUỒNG CHÍNH TUẦN TỰ: CHỜ ỔN ĐỊNH SV -> QUÉT -> CLAIM HIVE -> BAY LÊN VICIOUS =================
+    task.spawn(function()
+        if not LocalPlayer.Character then
+            LocalPlayer.CharacterAdded:Wait()
+        end
+        workspace:WaitForChild("FlowerZones", 15)
+
+        task.spawn(function()
+            checkStingerGain()
+            if UI.refreshInfoUI then UI.refreshInfoUI() end
+        end)
+
+        for sec = Config.ServerStableDelay, 1, -1 do
+            if not UI.ScreenGui or not UI.ScreenGui.Parent then return end
+            UI.StatusLabel.Text = string.format("Trạng thái: Chờ server ổn định (%ds)...", sec)
+            UI.StatusLabel.TextColor3 = Theme.CRYSTAL_CYAN
+            task.wait(1)
+        end
+
+        if not UI.ScreenGui or not UI.ScreenGui.Parent then return end
+        local found, _, vPos, isGifted = findVicious()
+
+        if found then
+            local field = getFieldName(vPos)
+            UI.FieldLabel.Text = isGifted and ("🌟 " .. field .. " (GIFTED)") or field
+            UI.FieldLabel.TextColor3 = isGifted and Theme.GIFTED_CYAN or Theme.TEXT_WHITE
+
+            if not isGifted then
+                local sound = Instance.new("Sound")
+                sound.SoundId = "rbxassetid://4590662766"
+                sound.Volume = 2
+                sound.Parent = workspace
+                sound:Play()
+                game:GetService("Debris"):AddItem(sound, 5)
+            end
+
+            if Config.AutoClaimHive and not getPlayerHive() then
+                UI.StatusLabel.Text = isGifted
+                    and "🌟 GIFTED VICIOUS -> Bay Claim Hive..."
+                    or "Trạng thái: Thấy Vicious -> Bay Claim Hive..."
+                UI.StatusLabel.TextColor3 = isGifted and Theme.GIFTED_CYAN or Theme.CRYSTAL_CYAN
+                flyAndClaimHive(false)
+            end
+
+            State.isReadyToAttack = true
+            UI.updateRadar()
+            if UI.refreshInfoUI then UI.refreshInfoUI() end
+        else
+            UI.StatusLabel.Text = Config.AutoHop and "Trạng thái: Không có Vicious -> Đang Hop..." or "Trạng thái: Không có Vicious Bee"
+            UI.StatusLabel.TextColor3 = Color3.fromRGB(255, 150, 145)
+            UI.FieldLabel.Text = "Không có"
+            UI.FieldLabel.TextColor3 = Theme.TEXT_WHITE
+
+            if Config.AutoHop then
+                task.spawn(function()
+                    UI.startServerHop(false)
+                end)
+            end
+        end
+
+        while task.wait(Config.ScanDelay) do
+            if not UI.ScreenGui or not UI.ScreenGui.Parent then break end
+
+            -- Watchdog giải phóng nếu State.isHopping bị treo quá 25s
+            if State.isHopping and (tick() - (State.hopLastActivity or 0) > 25) then
+                State.isHopping = false
+            end
+
+            local hasVicious, _, _, hasGifted = findVicious()
+
+            if hasVicious then
+                if State.isHopping then
+                    State.cancelHop = true
+                end
+                if Config.AutoClaimHive and not getPlayerHive() then
+                    State.isReadyToAttack = false
+                    UI.StatusLabel.Text = hasGifted
+                        and "🌟 GIFTED VICIOUS -> Bay Claim Hive..."
+                        or "Trạng thái: Thấy Vicious -> Bay Claim Hive..."
+                    flyAndClaimHive(false)
+                end
+                State.isReadyToAttack = true
+                UI.updateRadar()
+            else
+                State.isReadyToAttack = false
+                if not State.isHopping then
+                    hasVicious = UI.updateRadar()
+                    local isLooting = State.lastFightPos and (tick() - State.lastFightTime <= 6)
+                    if Config.AutoHop and not hasVicious and not isLooting then
+                        checkStingerGain()
+                        task.spawn(function()
+                            UI.startServerHop(false)
+                        end)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- ====================================================
+-- GIAO DIỆN NHẬP KEY (LIQUID GLASS CLEAR)
+-- ====================================================
+ShowKeyUI = function(customStatus)
+    local CoreGui = game:GetService("CoreGui")
+    local Players = game:GetService("Players")
+    local UserInputService = game:GetService("UserInputService")
+    local LocalPlayer = Players.LocalPlayer
+    local GuiParent = (gethui and gethui()) or CoreGui or LocalPlayer:WaitForChild("PlayerGui")
+
+    local oldKeyGui = GuiParent:FindFirstChild("VichopeKeySystem")
+    if oldKeyGui then oldKeyGui:Destroy() end
+
+    local KeyScreenGui = Instance.new("ScreenGui")
+    KeyScreenGui.Name = "VichopeKeySystem"
+    KeyScreenGui.ResetOnSpawn = false
+    KeyScreenGui.Parent = GuiParent
+
+    local Frame = Instance.new("Frame")
+    Frame.Name = "KeyMainFrame"
+    Frame.Size = UDim2.new(0, 355, 0, 196)
+    Frame.Position = UDim2.new(0.5, -177, 0.5, -98)
+    Frame.BorderSizePixel = 0
+    Frame.Active = true
+    Frame.Draggable = true
+    Frame.ClipsDescendants = true
+    Frame.Parent = KeyScreenGui
+
+    Instance.new("UICorner", Frame).CornerRadius = UDim.new(0, 14)
+    applyLiquidGlass(Frame, {
+        color = Color3.fromRGB(16, 24, 36),
+        transparency = 0.42,
+        strokeColor = Color3.fromRGB(228, 246, 255),
+        strokeThickness = 1.65
+    })
+
+    local Title = Instance.new("TextLabel")
+    Title.Size = UDim2.new(1, -80, 0, 36)
+    Title.Position = UDim2.new(0, 12, 0, 0)
+    Title.BackgroundTransparency = 1
+    Title.Text = "Maximus Hub - KEY SYSTEM"
+    Title.TextColor3 = Color3.fromRGB(125, 232, 255)
+    Title.Font = Enum.Font.GothamBlack
+    Title.TextSize = 14
+    Title.TextXAlignment = Enum.TextXAlignment.Left
+    Title.Parent = Frame
+    addGlassTextShadow(Title, 0.2)
+
+    local KeyMinBtn = Instance.new("TextButton")
+    KeyMinBtn.Name = "KeyMinBtn"
+    KeyMinBtn.Size = UDim2.new(0, 26, 0, 26)
+    KeyMinBtn.Position = UDim2.new(1, -62, 0, 5)
+    KeyMinBtn.Text = "—"
+    KeyMinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    KeyMinBtn.Font = Enum.Font.GothamBlack
+    KeyMinBtn.TextSize = 14
+    KeyMinBtn.AutoButtonColor = false
+    KeyMinBtn.Parent = Frame
+    Instance.new("UICorner", KeyMinBtn).CornerRadius = UDim.new(0, 7)
+    applyLiquidGlass(KeyMinBtn, {
+        color = Color3.fromRGB(232, 168, 42),
+        transparency = 0.14,
+        strokeColor = Color3.fromRGB(255, 245, 200),
+        strokeThickness = 1.45
+    })
+    addGlassTextShadow(KeyMinBtn, 0.12)
+
+    local KeyCloseBtn = Instance.new("TextButton")
+    KeyCloseBtn.Name = "KeyCloseBtn"
+    KeyCloseBtn.Size = UDim2.new(0, 26, 0, 26)
+    KeyCloseBtn.Position = UDim2.new(1, -31, 0, 5)
+    KeyCloseBtn.Text = "✕"
+    KeyCloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    KeyCloseBtn.Font = Enum.Font.GothamBlack
+    KeyCloseBtn.TextSize = 13
+    KeyCloseBtn.AutoButtonColor = false
+    KeyCloseBtn.Parent = Frame
+    Instance.new("UICorner", KeyCloseBtn).CornerRadius = UDim.new(0, 7)
+    applyLiquidGlass(KeyCloseBtn, {
+        color = Color3.fromRGB(224, 56, 68),
+        transparency = 0.14,
+        strokeColor = Color3.fromRGB(255, 210, 215),
+        strokeThickness = 1.45
+    })
+    addGlassTextShadow(KeyCloseBtn, 0.12)
+
+    local HeaderLine = Instance.new("Frame")
+    HeaderLine.Size = UDim2.new(1, -24, 0, 1)
+    HeaderLine.Position = UDim2.new(0, 12, 0, 36)
+    HeaderLine.BackgroundColor3 = Color3.fromRGB(228, 246, 255)
+    HeaderLine.BackgroundTransparency = 0.50
+    HeaderLine.BorderSizePixel = 0
+    HeaderLine.Parent = Frame
+
+    local BoundUserLabel = Instance.new("TextLabel")
+    BoundUserLabel.Size = UDim2.new(1, -24, 0, 18)
+    BoundUserLabel.Position = UDim2.new(0, 12, 0, 40)
+    BoundUserLabel.BackgroundTransparency = 1
+    BoundUserLabel.Text = string.format("🖥️ 1 Key / 1 Thiết bị • User: %s (Độc lập)", LocalPlayer.Name)
+    BoundUserLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+    BoundUserLabel.Font = Enum.Font.GothamBold
+    BoundUserLabel.TextSize = 11
+    BoundUserLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    BoundUserLabel.Parent = Frame
+    addGlassTextShadow(BoundUserLabel, 0.2)
+
+    local KeyStatusLabel = Instance.new("TextLabel")
+    KeyStatusLabel.Size = UDim2.new(1, -24, 0, 20)
+    KeyStatusLabel.Position = UDim2.new(0, 12, 0, 60)
+    KeyStatusLabel.BackgroundTransparency = 1
+    KeyStatusLabel.Text = customStatus or "Dùng chung 1 Key cho nhiều acc Roblox trên 1 thiết bị"
+    KeyStatusLabel.TextColor3 = customStatus and Color3.fromRGB(125, 232, 255) or Color3.fromRGB(198, 220, 242)
+    KeyStatusLabel.Font = Enum.Font.Gotham
+    KeyStatusLabel.TextSize = 11
+    KeyStatusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    KeyStatusLabel.Parent = Frame
+    addGlassTextShadow(KeyStatusLabel, 0.25)
+
+    local KeyBox = Instance.new("TextBox")
+    KeyBox.Size = UDim2.new(1, -24, 0, 36)
+    KeyBox.Position = UDim2.new(0, 12, 0, 84)
+    KeyBox.TextColor3 = Color3.fromRGB(252, 254, 255)
+    KeyBox.PlaceholderText = "Dán Key của thiết bị vào đây..."
+    KeyBox.PlaceholderColor3 = Color3.fromRGB(165, 192, 218)
+    KeyBox.Text = ""
+    KeyBox.Font = Enum.Font.Gotham
+    KeyBox.TextSize = 13
+    KeyBox.ClearTextOnFocus = false
+    KeyBox.Parent = Frame
+    Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 9)
+    applyLiquidGlass(KeyBox, {
+        color = Color3.fromRGB(28, 44, 64),
+        transparency = 0.48,
+        strokeThickness = 1.3
+    })
+
+    local GetKeyBtn = Instance.new("TextButton")
+    GetKeyBtn.Size = UDim2.new(0.47, -12, 0, 36)
+    GetKeyBtn.Position = UDim2.new(0, 12, 0, 132)
+    GetKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    GetKeyBtn.Text = "Get / Extend Key"
+    GetKeyBtn.Font = Enum.Font.GothamBlack
+    GetKeyBtn.TextSize = 12
+    GetKeyBtn.AutoButtonColor = false
+    GetKeyBtn.Parent = Frame
+    Instance.new("UICorner", GetKeyBtn).CornerRadius = UDim.new(0, 9)
+    applyLiquidGlass(GetKeyBtn, {
+        color = Color3.fromRGB(232, 154, 42),
+        transparency = 0.14,
+        strokeColor = Color3.fromRGB(255, 255, 255),
+        strokeThickness = 1.55
+    })
+    addGlassTextShadow(GetKeyBtn, 0.12)
+
+    local CheckKeyBtn = Instance.new("TextButton")
+    CheckKeyBtn.Size = UDim2.new(0.47, -12, 0, 36)
+    CheckKeyBtn.Position = UDim2.new(0.53, 0, 0, 132)
+    CheckKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    CheckKeyBtn.Text = "Check Key"
+    CheckKeyBtn.Font = Enum.Font.GothamBlack
+    CheckKeyBtn.TextSize = 13
+    CheckKeyBtn.AutoButtonColor = false
+    CheckKeyBtn.Parent = Frame
+    Instance.new("UICorner", CheckKeyBtn).CornerRadius = UDim.new(0, 9)
+    applyLiquidGlass(CheckKeyBtn, {
+        color = Color3.fromRGB(40, 186, 108),
+        transparency = 0.14,
+        strokeColor = Color3.fromRGB(255, 255, 255),
+        strokeThickness = 1.55
+    })
+    addGlassTextShadow(CheckKeyBtn, 0.12)
+
+    local FloatingKeyPill = Instance.new("Frame")
+    FloatingKeyPill.Name = "FloatingKeyPill"
+    FloatingKeyPill.Size = UDim2.new(0, 136, 0, 36)
+    FloatingKeyPill.Position = UDim2.new(0, 16, 0.5, -18)
+    FloatingKeyPill.Visible = false
+    FloatingKeyPill.ZIndex = 20
+    FloatingKeyPill.Parent = KeyScreenGui
+    Instance.new("UICorner", FloatingKeyPill).CornerRadius = UDim.new(0, 12)
+    applyLiquidGlass(FloatingKeyPill, {
+        color = Color3.fromRGB(16, 24, 36),
+        transparency = 0.28,
+        strokeColor = Color3.fromRGB(125, 232, 255),
+        strokeThickness = 1.65
+    })
+
+    local OpenKeyBtn = Instance.new("TextButton")
+    OpenKeyBtn.Size = UDim2.new(1, -30, 1, 0)
+    OpenKeyBtn.Position = UDim2.new(0, 0, 0, 0)
+    OpenKeyBtn.BackgroundTransparency = 1
+    OpenKeyBtn.Text = "🔑 Mở Key"
+    OpenKeyBtn.TextColor3 = Color3.fromRGB(125, 232, 255)
+    OpenKeyBtn.Font = Enum.Font.GothamBlack
+    OpenKeyBtn.TextSize = 12
+    OpenKeyBtn.ZIndex = 21
+    OpenKeyBtn.Parent = FloatingKeyPill
+    addGlassTextShadow(OpenKeyBtn, 0.15)
+
+    local DestroyKeyBtn = Instance.new("TextButton")
+    DestroyKeyBtn.Size = UDim2.new(0, 24, 0, 24)
+    DestroyKeyBtn.Position = UDim2.new(1, -28, 0.5, -12)
+    DestroyKeyBtn.Text = "✕"
+    DestroyKeyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    DestroyKeyBtn.Font = Enum.Font.GothamBlack
+    DestroyKeyBtn.TextSize = 11
+    DestroyKeyBtn.ZIndex = 22
+    DestroyKeyBtn.AutoButtonColor = false
+    DestroyKeyBtn.Parent = FloatingKeyPill
+    Instance.new("UICorner", DestroyKeyBtn).CornerRadius = UDim.new(0, 7)
+    applyLiquidGlass(DestroyKeyBtn, {
+        color = Color3.fromRGB(224, 56, 68),
+        transparency = 0.14,
+        strokeColor = Color3.fromRGB(255, 210, 215),
+        strokeThickness = 1.35
+    })
+    addGlassTextShadow(DestroyKeyBtn, 0.12)
+
+    local draggingPill, pillMoved, pillDragStart, pillStartPos = false, false, nil, nil
+    OpenKeyBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            draggingPill = true
+            pillMoved = false
+            pillDragStart = input.Position
+            pillStartPos = FloatingKeyPill.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if draggingPill and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - pillDragStart
+            if delta.Magnitude > 5 then
+                pillMoved = true
+            end
+            FloatingKeyPill.Position = UDim2.new(
+                pillStartPos.X.Scale,
+                pillStartPos.X.Offset + delta.X,
+                pillStartPos.Y.Scale,
+                pillStartPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if draggingPill and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            draggingPill = false
+            if not pillMoved then
+                Frame.Visible = true
+                FloatingKeyPill.Visible = false
+            end
+        end
+    end)
+
+    local isKeyMinimized = false
+    KeyMinBtn.MouseButton1Click:Connect(function()
+        isKeyMinimized = not isKeyMinimized
+        Frame.Size = isKeyMinimized and UDim2.new(0, 355, 0, 36) or UDim2.new(0, 355, 0, 196)
+        HeaderLine.Visible = not isKeyMinimized
+        BoundUserLabel.Visible = not isKeyMinimized
+        KeyStatusLabel.Visible = not isKeyMinimized
+        KeyBox.Visible = not isKeyMinimized
+        GetKeyBtn.Visible = not isKeyMinimized
+        CheckKeyBtn.Visible = not isKeyMinimized
+        KeyMinBtn.Text = isKeyMinimized and "+" or "—"
+    end)
+
+    KeyCloseBtn.MouseButton1Click:Connect(function()
+        Frame.Visible = false
+        FloatingKeyPill.Visible = true
+    end)
+
+    DestroyKeyBtn.MouseButton1Click:Connect(function()
+        KeyScreenGui:Destroy()
+    end)
+
+    GetKeyBtn.MouseButton1Click:Connect(function()
+        local url = PUSL.getKeyUrl()
+        if setclipboard then
+            setclipboard(url)
+            KeyStatusLabel.Text = "Đã copy link Get Key! Dán lên trình duyệt."
+            KeyStatusLabel.TextColor3 = Color3.fromRGB(130, 250, 185)
+        else
+            KeyStatusLabel.Text = url
+        end
+    end)
+
+    local isChecking = false
+    CheckKeyBtn.MouseButton1Click:Connect(function()
+        if isChecking then return end
+        isChecking = true
+
+        KeyStatusLabel.Text = "Đang kiểm tra Key cho thiết bị này..."
+        KeyStatusLabel.TextColor3 = Color3.fromRGB(125, 232, 255)
+
+        local cleanInput = KeyBox.Text:gsub("%s+", "")
+        local isValid, isPremium, keyInfo, errMsg = KeyAuth.validateKeyForDevice(cleanInput)
+
+        if isValid then
+            KeyScreenGui:Destroy()
+            StartMainScript(isPremium, keyInfo, cleanInput)
+        else
+            KeyStatusLabel.Text = errMsg or "Key không hợp lệ hoặc đã hết hạn!"
+            KeyStatusLabel.TextColor3 = Color3.fromRGB(255, 120, 120)
+            isChecking = false
+        end
+    end)
+end
+
+-- ====================================================
+-- KHỞI CHẠY: TỰ ĐỘNG CHECK KEY CỦA THIẾT BỊ HIỆN TẠI
+-- ====================================================
+do
+    local savedDeviceKey = KeyAuth.loadSavedDeviceKey()
+    if savedDeviceKey ~= "" then
+        local isValid, isPremium, keyInfo, errMsg = KeyAuth.validateKeyForDevice(savedDeviceKey)
+        if isValid then
+            StartMainScript(isPremium, keyInfo, savedDeviceKey)
+        else
+            KeyAuth.clearDeviceSavedKey()
+            ShowKeyUI(errMsg)
+        end
+    else
+        ShowKeyUI()
+    end
+end
